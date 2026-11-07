@@ -1,5 +1,5 @@
 use crate::lang::Expression;
-use crate::tactics::TacticsError;
+use crate::tactics::{Skipped, Tactics, TacticsError};
 use crate::lang::TacticsExpression;
 use crate::context::Context;
 use crate::error::{Result, Error};
@@ -97,7 +97,23 @@ impl TacticsDefinition {
         self.tactics.execute(context)
     }
 
+    /// Binds the arguments of a `use` call to the parameters of this tactics.
+    ///
+    /// More arguments than parameters is an error. Fewer is allowed: a parameter left out stays
+    /// unbound, so in a batch run it fails where it is used, but in a stepwise run (see
+    /// `Context::stepwise`) a tactics parameter left out is bound to `?`, leaving an open goal
+    /// where it is reached. Other kinds of parameters left out stay unbound in both.
     pub fn add_variables(&self, context: &mut Context, parameters: &Vec<Expression>) -> TacticsResult<()> {
+        if parameters.len() > self.parameter_definition.len() {
+            Err(TacticsError::WrongParameterCount(self.parameter_definition.len(), parameters.len()))?
+        }
+        if context.stepwise() {
+            for def in self.parameter_definition.iter().skip(parameters.len()) {
+                if let ParameterDefinition::Tactics(id) = def {
+                    context.add_tactics_variable(id.to_string(), Skipped {}.into_arc());
+                }
+            }
+        }
         for (param, def) in parameters.iter().zip(self.parameter_definition.iter()) {
             // Set parameters as variables in the context...
             match (param, def) {

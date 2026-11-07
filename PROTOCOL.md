@@ -136,6 +136,11 @@ before the goal. rumm checks the state it is given: a step which doesn't follow 
   `find` move on) and, at the top, the request: `ok: false`, an `error`, `produced` empty and the state
   unchanged. A tactic which gets partway through (`tactics half () { apply ~syl ? ? }`) keeps what it
   reached: `syl` and two open goals.
+- **A tactic argument left out is `?`** (stepwise requests only): `{ use name }` with fewer arguments
+  than `name` declares runs as if each missing tactic parameter (`@T`) were `?`, so `{ use definition }`
+  returns the same state, `produced` and `open` as `{ use definition ? ? ? }`; a parameter the tactic
+  never reaches leaves nothing. In `prove` it stays unbound and fails where used. Too many arguments is an
+  error in both.
 - **Work variables.** What a cited statement leaves undetermined becomes a fresh work variable (the lowest
   index above every `&W<n>` of the state, the tactic and the library; the database declares them on demand).
   `apply` and `!` bind the work variables of the goal; the bindings are applied to every step of the new
