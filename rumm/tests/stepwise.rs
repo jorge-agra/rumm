@@ -440,3 +440,97 @@ fn worked_sequences_on_setmm() {
     assert_eq!(b["state"]["dv"], json!([["ph", "x"]]));
     verify_independently(&setmm, "nfv", &b["state"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// A tactic argument left out (0530).
+
+/// `two` declares three tactic parameters and reaches only the first two; `nested` reaches its
+/// first through `try`, after a branch which fails on it.
+const ARGS_LIBRARY: &str = "tactics two ( @T1 @T2 @T3 ) { apply ~syl @T1 @T2 with ~wps $ ps $ }\n\
+    tactics nested ( @T1 @T2 ) { try { apply ~syl @T1 { apply ~ax-1 } } { use two @T1 } }";
+
+/// In a stepwise request a tactic argument left out behaves as `?`; one never reached leaves
+/// nothing behind.
+#[test]
+fn in_a_stepwise_request_a_tactic_argument_left_out_is_an_open_goal() {
+    let mut session = Session::on(&fixture("step.mm"));
+    for (short, full) in [
+        ("{ use two }", "{ use two ? ? ? }"),
+        ("{ use two ! }", "{ use two ! ? ? }"),
+        ("{ use nested }", "{ use nested ? ? }"),
+    ] {
+        let a = ok(&session.apply_with(&sylex(), "qed", short, ARGS_LIBRARY)).clone();
+        let b = ok(&session.apply_with(&sylex(), "qed", full, ARGS_LIBRARY)).clone();
+        assert_eq!(a["state"], b["state"], "{} / {}", short, full);
+        assert_eq!(a["produced"], b["produced"], "{} / {}", short, full);
+        assert_eq!(a["updated"], b["updated"], "{} / {}", short, full);
+        assert_eq!(a["open"], b["open"], "{} / {}", short, full);
+    }
+    // `@T3` is never reached: two goals, one per argument used, and no third step.
+    let r = session.apply_with(&sylex(), "qed", "{ use two }", ARGS_LIBRARY);
+    assert_eq!(exprs(&r["open"]), ["|- ( ph -> ps )", "|- ( ps -> ch )"]);
+    assert_eq!(labels(&r["produced"]), ["s1", "s2"]);
+    assert_eq!(r["state"]["steps"].as_array().unwrap().len(), 5, "{}", r);
+    // `!` given for `@T1` closes the first goal by a hypothesis; the left-out `@T2` stays open.
+    let r = session.apply_with(&sylex(), "qed", "{ use two ! }", ARGS_LIBRARY);
+    assert_eq!(exprs(&r["open"]), ["|- ( ps -> ch )"]);
+}
+
+#[test]
+fn too_many_tactic_arguments_is_an_error() {
+    let mut session = Session::on(&fixture("step.mm"));
+    let r = session.apply_with(&sylex(), "qed", "{ use two ? ? ? ? }", ARGS_LIBRARY);
+    assert_eq!(r["ok"], json!(false), "{}", r);
+    assert!(r["error"]["message"].as_str().unwrap().contains("WrongParameterCount"), "{}", r);
+    assert_eq!(r["state"], sylex());
+    let r = session.call(json!({ "method": "prove", "library_text": ARGS_LIBRARY, "theorem": "sylex", "tactic": "{ use two ! ! ! ! }" }));
+    assert_eq!(r["ok"], json!(false), "{}", r);
+    let out = batch(&format!("load \"MINI\"\n{}\nproof ~sylex {{ use two ! ! ! ! }}\n", ARGS_LIBRARY));
+    let outcomes: Vec<&str> = out.lines().filter(|l| *l == "Success" || l.starts_with("Failure")).collect();
+    assert_eq!(outcomes.len(), 1, "{}", out);
+    assert!(outcomes[0].starts_with("Failure: WrongParameterCount"), "{}", out);
+}
+
+/// In batch and in the `prove` request a tactic argument left out still fails where it is used.
+#[test]
+fn outside_a_stepwise_request_a_tactic_argument_left_out_still_fails() {
+    let mut session = Session::on(&fixture("step.mm"));
+    let prove = |tactic: &str| json!({ "method": "prove", "library_text": ARGS_LIBRARY, "theorem": "sylex", "tactic": tactic });
+    assert_eq!(session.call(prove("{ use two ! ! }"))["ok"], json!(true));
+    let r = session.call(prove("{ use two ! }"));
+    assert_eq!(r["ok"], json!(false), "{}", r);
+    let out = batch(&format!("load \"MINI\"\n{}\nproof ~sylex {{ use two ! }}\nproof ~sylex {{ use two ! ! }}\n", ARGS_LIBRARY));
+    let outcomes: Vec<&str> = out.lines().filter(|l| *l == "Success" || l.starts_with("Failure")).collect();
+    assert_eq!(outcomes.len(), 2, "{}", out);
+    assert!(outcomes[0].starts_with("Failure: UnknownTacticsVariable"), "{}", out);
+    assert_eq!(outcomes[1], "Success");
+}
+
+/// `absval` by set.rmm's `definition ( @T1 @T2 @T3 )` with no argument, gated on `RUMM_SETMM`:
+/// the same as with three `?`, `fvmptd` with two open goals, one for `@T1` and one for `@T2`.
+#[test]
+fn absval_by_definition_with_its_arguments_left_out_on_setmm() {
+    let Some(setmm) = setmm() else { return };
+    let mut session = Session::on(&setmm);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let rmm = std::fs::read_to_string(root.join("set.rmm")).unwrap();
+    // The library of set.rmm, without its `load` and its first proof (as in `tests/serve.rs`).
+    let library: String = rmm
+        .lines()
+        .filter(|l| !l.starts_with("load ") && !l.starts_with("proof ~rummex1") && !l.starts_with("{ use reals_closure }"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let absval = json!({ "theorem": "absval", "dv": [], "steps": [
+        step("qed", "|- ( A e. CC -> ( abs ` A ) = ( sqrt ` ( A x. ( * ` A ) ) ) )", None, &[]),
+    ] });
+    let short = ok(&session.apply_with(&absval, "qed", "{ use definition }", &library)).clone();
+    let full = ok(&session.apply_with(&absval, "qed", "{ use definition ? ? ? }", &library)).clone();
+    assert_eq!(short["state"], full["state"]);
+    assert_eq!(short["produced"], full["produced"]);
+    assert_eq!(short["open"], full["open"]);
+    assert_eq!(step_of(&short["state"], "qed")["ref"], json!("fvmptd"), "{}", short);
+    let open = exprs(&short["open"]);
+    assert_eq!(open.len(), 2, "{}", short);
+    assert_eq!(open[0], "|- ( A e. CC -> A e. CC )");
+    assert!(open[1].starts_with("|- ( A e. CC -> ( sqrt ` ") && open[1].ends_with(" e. _V )"), "{}", open[1]);
+}
