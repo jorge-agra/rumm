@@ -16,11 +16,13 @@ use metamath_rs::statement::SymbolType;
 use metamath_rs::{as_str, Database, Formula, Label, Span};
 use std::collections::HashMap;
 
-/// A formula as a tree. `Const` is a variable which stands for itself, `Meta` a work variable
-/// (bindable) and `Model` a variable of a cited statement (bindable).
+/// A formula as a tree. `Const` stands for itself, `Work` is independent of the database,
+/// `Meta` is a legacy declared work variable and `Model` is a cited statement variable.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
     Const(Label),
+    /// A work variable independent of database declarations.
+    Work { id: u32, typecode: metamath_rs::formula::TypeCode },
     Meta(Label),
     Model(Label),
     Node(Label, Vec<Term>),
@@ -33,6 +35,14 @@ enum Key {
 }
 
 impl Term {
+    fn contains_work(&self) -> bool {
+        match self {
+            Term::Work { .. } => true,
+            Term::Node(_, children) => children.iter().any(Term::contains_work),
+            _ => false,
+        }
+    }
+
     /// Replaces the `Model` variables left in the term, by `f(variable)`.
     pub fn replace_model(&self, f: &mut dyn FnMut(Label) -> TacticsResult<Term>) -> TacticsResult<Term> {
         Ok(match self {
@@ -86,7 +96,7 @@ impl Unifier {
             Term::Meta(l) => key == Key::Meta(l),
             Term::Model(l) => key == Key::Model(l),
             Term::Node(_, children) => children.iter().any(|c| self.occurs(key, c)),
-            Term::Const(_) => false,
+            Term::Const(_) | Term::Work { .. } => false,
         }
     }
 
@@ -209,15 +219,16 @@ impl Db {
     }
 
     /// The tokens of a term, as a formula would write them.
-    fn flatten(database: &Database, term: &Term, out: &mut Vec<String>) {
+    fn flatten(database: &Database, term: &Term, out: &mut Vec<String>) -> TacticsResult<()> {
         match term {
+            Term::Work { .. } => return Err(TacticsError::UnificationFailed),
             Term::Const(l) | Term::Meta(l) | Term::Model(l) => {
                 if let Some(sref) = database.statement_by_label(*l) {
                     out.push(as_str(sref.math_at(1).slice).to_string());
                 }
             }
             Term::Node(label, children) => {
-                let Some(sref) = database.statement_by_label(*label) else { return };
+                let Some(sref) = database.statement_by_label(*label) else { return Err(TacticsError::UnificationFailed) };
                 let nset = database.name_result();
                 let mut children = children.iter();
                 for token in sref.math_iter().skip(1) {
@@ -226,29 +237,34 @@ impl Db {
                     if !is_variable {
                         out.push(as_str(token.slice).to_string());
                     } else if let Some(child) = children.next() {
-                        Self::flatten(database, child, out);
+                        Self::flatten(database, child, out)?;
                     }
                 }
             }
         }
+        Ok(())
     }
 
-    fn root_label(term: &Term) -> Label {
+    fn root_label(term: &Term) -> Option<Label> {
         match term {
-            Term::Const(l) | Term::Meta(l) | Term::Model(l) | Term::Node(l, _) => *l,
+            Term::Const(l) | Term::Meta(l) | Term::Model(l) | Term::Node(l, _) => Some(*l),
+            Term::Work { .. } => None,
         }
     }
 
     /// The formula of a term, whose typecode is the one of its root.
     pub fn formula_of(&self, term: &Term) -> TacticsResult<Formula> {
+        if term.contains_work() {
+            return Err(TacticsError::UnificationFailed);
+        }
         let database = self.database();
-        let root = Self::root_label(term);
+        let root = Self::root_label(term).ok_or(TacticsError::UnificationFailed)?;
         let typecode = database.label_typecode(root);
         if let Term::Const(l) | Term::Meta(l) | Term::Model(l) = term {
             return Ok(Formula::from_float(*l, typecode));
         }
         let mut tokens = Vec::new();
-        Self::flatten(&database, term, &mut tokens);
+        Self::flatten(&database, term, &mut tokens)?;
         let nset = database.name_result();
         let symbols: Vec<std::result::Result<FormulaToken, _>> = tokens
             .iter()

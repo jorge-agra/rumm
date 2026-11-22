@@ -6,9 +6,11 @@ mod parameter_definition;
 mod proof_definition;
 mod tactics_definition;
 mod terms;
+mod subst;
 
 pub use database::Db;
 pub use terms::{compose_bindings, Term, Unified};
+pub use subst::{instantiate, parse_term, unify, Conversions, Subst, TermBuilder, TermToken, UnifyError};
 pub use database::scan_metavariables;
 pub use database::Hypotheses;
 pub use display::Display;
