@@ -180,6 +180,32 @@ fn statements_from_the_goal_on_cannot_be_cited() {
     assert!(section(&out, 5).contains("Found match with earlier"));
 }
 
+#[test]
+fn quiet_leaves_out_the_trace_only() {
+    let full = stdout(&rumm(&fixtures(), &["find.rmm"]));
+    let output = rumm(&fixtures(), &["--quiet", "find.rmm"]);
+    let quiet = stdout(&output);
+    assert!(output.status.success(), "{}{}", quiet, stderr(&output));
+    assert_eq!(outcomes(&quiet), outcomes(&full), "{}", quiet);
+    assert_eq!(quiet.matches("Proof for \"").count(), 3, "each proof keeps its header: {}", quiet);
+    assert!(!quiet.contains("Proving "), "no trace: {}", quiet);
+    // The outcome and proof of each are printed as in the full output.
+    for i in 1..=3 {
+        let (_header, rest) = section(&quiet, i).split_once('\n').unwrap();
+        assert!(rest.starts_with("Success\n") && full.contains(rest), "proof {} differs: {}", i, quiet);
+    }
+}
+
+#[test]
+fn cite_later_lifts_the_database_order() {
+    // Each goal is proved as if it were a new theorem appended at the end of the database: it may
+    // cite `later`, and the statement of the goal itself.
+    let output = rumm(&fixtures(), &["--cite-later", "order.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(outcomes(&out), vec!["Success"; 5], "{}", out);
+}
+
 /// The path of set.mm in `RUMM_SETMM`; `None` (after saying so) when it is not set.
 fn setmm() -> Option<String> {
     match std::env::var("RUMM_SETMM") {
@@ -302,6 +328,30 @@ fn sample_proofs_on_setmm() {
     assert!(section_of(&out, "fzval").lines().any(|l| l == "$d k m"));
     // The proof of `rehalfcl` doesn't cite `rehalfcld`, or anything after it.
     assert!(!section_of(&out, "rehalfcl").contains(":rehalfcld "));
+}
+
+/// `solver3.rmm` of mm-tactics (a port of MM1's `tauto`), on `solver3.mm` (set.mm cut after its
+/// last goal, `re2luk3`): every one of its 784 propositional tautologies is proved. Its proofs
+/// cite `tru`, `pm2.18i`... which come after most of the goals, hence `--cite-later`; `simp-11l`
+/// and `simp-11r` nest deeper than the default depth limit.
+#[test]
+fn solver3_proves_its_784_tautologies() {
+    let output = rumm(&fixtures(), &["--quiet", "--cite-later", "--max-depth", "1000", "solver3.rmm"]);
+    let out = stdout(&output);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let proofs = out.matches("Proof for \"").count();
+    assert_eq!(proofs, 784, "every proof is run");
+    let failed: Vec<String> = out
+        .split("Proof for \"")
+        .skip(1)
+        .filter(|s| !succeeded(s))
+        .map(|s| {
+            let name = s.split('"').next().unwrap();
+            let why = s.lines().find(|l| l.starts_with("Failure")).unwrap_or("no outcome");
+            format!("{}: {}", name, why)
+        })
+        .collect();
+    assert!(failed.is_empty(), "{} of {} failed:\n{}", failed.len(), proofs, failed.join("\n"));
 }
 
 /// No `.mm` of the tests or the examples declares a metavariable (a `&` symbol, a `$f` of them),

@@ -70,18 +70,18 @@ impl Tactics for Apply {
     }
 
     fn execute(&self, context: &mut Context) -> TacticsResult {
-        context.enter(&format!("Apply {}", DisplayPair(&self.theorem, &context.db)));
+        context.enter(format_args!("Apply {}", DisplayPair(&self.theorem, &context.db)));
         // context.db.debug_formula(context.goal());
         // println!("  vars:{}", DisplayPair(context.variables(), &context.db));
         let mut my_subst = Substitutions::default();
         for (l,f) in self.substitutions.evaluate(context)?.iter() {
-            context.message(format!("Subst: {} {}", DisplayPair(l, &context.db), DisplayPair(f, &context.db)).as_str());
+            context.message(format_args!("Subst: {} {}", DisplayPair(l, &context.db), DisplayPair(f, &context.db)));
             my_subst.insert(*l, f.substitute(context.variables()));
         }
 
         let theorem = self.theorem.evaluate(context)?;
-        context.message(&format!(" Attempting apply {}", DisplayPair(&theorem, &context.db)));
-        if !context.db.precedes(theorem, context.theorem()) {
+        context.message(format_args!(" Attempting apply {}", DisplayPair(&theorem, &context.db)));
+        if !context.db.precedes(theorem, context.order_bound()) {
             context.exit("Apply statement is not before the theorem");
             return Err(TacticsError::CitedAfterGoal(context.db.label_name(theorem)));
         }
@@ -96,10 +96,10 @@ impl Tactics for Apply {
             }
             subst.extend(&my_subst);
             if let Err(e) = context.db.check_distinct(context.theorem(), theorem, &subst, context.variables(), &mut BTreeSet::new()) {
-                context.exit(&format!("Apply violates $d: {:?}", e));
+                context.exit(format_args!("Apply violates $d: {:?}", e));
                 return Err(e);
             }
-            // context.message(&format!("  subst:{}", DisplayPair(&subst, &context.db)));
+            // context.message(format_args!("  subst:{}", DisplayPair(&subst, &context.db)));
             if hyps.len() == self.subtactics.len() {
                 let mut substeps = vec![];
                 // TODO check count!
@@ -181,7 +181,7 @@ impl Apply {
             return Err(TacticsError::UnificationFailed);
         }
         if let Err(e) = db.check_distinct(context.theorem(), theorem, &subst, context.variables(), &mut BTreeSet::new()) {
-            context.exit(&format!("Apply violates $d: {:?}", e));
+            context.exit(format_args!("Apply violates $d: {:?}", e));
             return Err(e);
         }
         let mut known = bindings.clone();

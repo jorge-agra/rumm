@@ -262,7 +262,7 @@ impl Parse for ProofDefinition {
 
 impl ProofDefinition {
     pub fn prove(&self, db: Db, tactics_definitions: TacticsDict, max_depth: usize, trace: Option<TraceSink>) -> std::result::Result<ProofStep, TacticsError> {
-        prove_theorem(self.theorem, &self.tactics, db, tactics_definitions, max_depth, trace)
+        prove_theorem(self.theorem, &self.tactics, db, tactics_definitions, max_depth, false, trace)
     }
 
     pub fn theorem(&self) -> Label {
@@ -281,6 +281,7 @@ pub fn prove_theorem(
     db: Db,
     tactics_definitions: TacticsDict,
     max_depth: usize,
+    cite_later: bool,
     trace: Option<TraceSink>,
 ) -> std::result::Result<ProofStep, TacticsError> {
     let say = |text: String| {
@@ -293,6 +294,7 @@ pub fn prove_theorem(
         say(format!("Proof for {:?}:", theorem.to_string(&db)));
         let mut context =
             Context::new(db.clone(), theorem_formula, Some(theorem), essential_hypotheses, tactics_definitions, max_depth, trace.clone());
+        context.set_cite_later(cite_later);
         tactics.execute(&mut context)
     } else {
         say(format!("Unknown theorem {:?}!", theorem));

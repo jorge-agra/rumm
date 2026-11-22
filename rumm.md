@@ -253,6 +253,10 @@ Besides the batch run (`rumm file.rmm`), a caller who holds a *proof state* can 
 
 Tactics may call each other recursively, and a script can make them cycle (`equality` calling `deduction` calling `equality`...). To end such a run with an error rather than a stack overflow, the nesting depth of tactics is limited. **The default limit is 100** (the stock `set.rmm` proofs nest about 20 deep), and the command line switch `--max-depth <N>` changes it. A tactics nested deeper than the limit fails, as any tactics would, with `DepthLimitExceeded`: `try` can move on to its next alternative, and otherwise the proof fails and the next proof of the script runs.
 
+A proof may only cite statements which come before its theorem in the database, so that it verifies in place; `apply` of a later statement fails with `CitedAfterGoal`, and `find` doesn't see them. The command line switch `--cite-later` lifts this: each goal is proved as if it were a new theorem appended at the end of the database, and may cite every statement, including its own. Such proofs don't verify in place.
+
+The command line prints the trace of each proof search, then its outcome and proof. The switch `--quiet` leaves out the trace: each proof prints only its `Proof for "<label>":` header, `Success` and the proof, or `Failure: ...`. On long scripts most of the time goes to the trace (the 784 proofs of mm-tactics' `solver3.rmm` print 75 MB of it).
+
 ## Failures
 
 A proof which cannot be built, or whose export panics (for instance because a work variable was left unbound), is reported as `Failure` for that proof; the following proofs still run. Errors in loading the database or the script are reported with their diagnostic and file, and rumm exits with status 1.

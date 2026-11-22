@@ -56,7 +56,7 @@ impl Tactics for Try {
                 },
                 Err(e) => {
                     context.fresh_reset(mark);
-                    context.message(format!("{:?}",e).as_str());
+                    context.message(format_args!("{:?}",e));
                 },
             }
         }

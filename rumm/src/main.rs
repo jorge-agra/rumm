@@ -37,6 +37,12 @@ fn run() -> Result<bool> {
         .version(crate_version!())
         .about("A tactics based proof language for Metamath")
         .arg(depth_arg(&default_depth))
+        .arg(Arg::with_name("CITE_LATER").long("cite-later").help(
+            "Let proofs cite statements after the theorem they prove (as if it were appended at the end of the database); such proofs don't verify in place",
+        ))
+        .arg(Arg::with_name("QUIET").long("quiet").help(
+            "Leave out the trace of the proof searches: print only the header, the outcome and the proof of each proof",
+        ))
         .arg(Arg::with_name("RMM_FILE").help("Rumm file to load"))
         .subcommand(
             SubCommand::with_name("serve")
@@ -64,6 +70,8 @@ fn run() -> Result<bool> {
     let data = fs::read_to_string(path).map_err(|e| Error::FileError(path.to_string(), e))?;
     let mut script = Script::from_str(path.to_string(), &data)?;
     script.max_depth = max_depth;
+    script.cite_later = matches.is_present("CITE_LATER");
+    script.quiet = matches.is_present("QUIET");
     script.execute()?;
     Ok(true)
 }

@@ -9,6 +9,9 @@ use metamath_rs::Label;
 use serde::Serialize;
 use std::any::Any;
 use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::io::{self, BufWriter, Write};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -18,6 +21,11 @@ pub struct Script {
     pub(crate) proof_definitions: Vec<ProofDefinition>,
     /// Limit on the nesting depth of tactics, see `Context::check_depth`.
     pub max_depth: usize,
+    /// Whether proofs may cite statements after their theorem (`--cite-later`); such proofs
+    /// don't verify in place, only as new theorems at the end of the database.
+    pub cite_later: bool,
+    /// Whether `execute` leaves out the trace of the proof searches (`--quiet`).
+    pub quiet: bool,
     /// What the parser noticed without failing (e.g. a `load` it skipped).
     pub warnings: Vec<String>,
 }
@@ -54,6 +62,8 @@ impl Script {
             tactics_definitions: TacticsDict::from(tactics_list),
             proof_definitions,
             max_depth: DEFAULT_MAX_DEPTH,
+            cite_later: false,
+            quiet: false,
             warnings: Vec::new(),
         }
     }
@@ -62,18 +72,33 @@ impl Script {
         Script::parse(&mut Parser::from_str(filename, str))
     }
 
-    /// Proves each proof of the script, printing the trace, then `Success` and the proof as
-    /// an `.mmp` worksheet or `Failure: ...`, on stdout (the batch command line).
+    /// Proves each proof of the script, printing the trace (only the `Proof for` header of each
+    /// proof with `quiet`), then `Success` and the proof as an `.mmp` worksheet or `Failure: ...`,
+    /// on stdout (the batch command line). The output is buffered, and flushed after each proof.
     pub fn execute(&mut self) -> Result {
-        let trace: TraceSink = Arc::new(|line: &str| println!("{}", line));
+        let out = Rc::new(RefCell::new(BufWriter::with_capacity(1 << 16, io::stdout())));
+        let sink = out.clone();
+        let trace: Option<TraceSink> = if self.quiet {
+            None
+        } else {
+            Some(Arc::new(move |line: &str| {
+                let _ = writeln!(sink.borrow_mut(), "{}", line);
+            }))
+        };
         for proof_def in &self.proof_definitions {
-            match self.run_proof(proof_def.theorem(), proof_def.tactics(), Some(trace.clone()), self.max_depth) {
-                Ok((mmp, _)) => {
-                    println!("Success");
-                    print!("{}", mmp);
-                }
-                Err(failure) => println!("Failure: {}", failure.message),
+            if self.quiet {
+                writeln!(out.borrow_mut(), "Proof for {:?}:", proof_def.theorem().to_string(&self.db))?;
             }
+            let outcome = self.run_proof(proof_def.theorem(), proof_def.tactics(), trace.clone(), self.max_depth);
+            let mut out = out.borrow_mut();
+            match outcome {
+                Ok((mmp, _)) => {
+                    writeln!(out, "Success")?;
+                    write!(out, "{}", mmp)?;
+                }
+                Err(failure) => writeln!(out, "Failure: {}", failure.message)?,
+            }
+            out.flush()?;
         }
         Ok(())
     }
@@ -107,7 +132,7 @@ impl Script {
         // A panic while proving or exporting one proof (e.g. an unbound work variable)
         // is reported as that proof's failure, and the next proofs still run.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, trace)
+            prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, self.cite_later, trace)
                 .and_then(|step| {
                     // A proof with an open goal (a `decide`) is not complete either.
                     let open = step.open_goals();

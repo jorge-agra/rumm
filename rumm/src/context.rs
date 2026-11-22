@@ -44,6 +44,9 @@ pub struct Context {
     /// Whether the tactics run for a proof state (`apply` request): `?` leaves an open goal
     /// and applications bind work variables. See `Context::stepwise`.
     stepwise: bool,
+    /// Whether statements after the goal's theorem may be cited (`--cite-later`): the goal is
+    /// then treated as if it were appended at the end of the database.
+    cite_later: bool,
     /// The highest index of each work variable letter handed out as fresh, shared by every
     /// context of the run.
     fresh: Rc<RefCell<BTreeMap<char, usize>>>,
@@ -82,6 +85,7 @@ impl<'a> Context {
             max_depth,
             trace,
             stepwise: false,
+            cite_later: false,
             fresh: Rc::new(RefCell::new(BTreeMap::new())),
         }
     }
@@ -97,19 +101,28 @@ impl<'a> Context {
         }
     }
 
-    pub fn message(&self, message: &str) {
+    /// Whether the trace goes somewhere: its lines are only built then.
+    pub fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Adds `message` to the trace, at the depth of this context. `message` is only formatted when
+    /// the trace goes somewhere (pass `format_args!(...)`, not `&format!(...)`).
+    pub fn message(&self, message: impl std::fmt::Display) {
         if let Some(trace) = &self.trace {
             trace(&format!("{:indent$}{message}", "", indent = self.depth));
         }
     }
 
-    pub fn enter(&self, message: &str) {
-        self.message(&format!("Proving {}", DisplayPair(&self.goal, &self.db)));
-        self.message(&format!(">> {message}"));
+    pub fn enter(&self, message: impl std::fmt::Display) {
+        if self.tracing() {
+            self.message(format_args!("Proving {}", DisplayPair(&self.goal, &self.db)));
+            self.message(format_args!(">> {message}"));
+        }
     }
 
-    pub fn exit(&self, message: &str) {
-        self.message(&format!("<< {message}"));
+    pub fn exit(&self, message: impl std::fmt::Display) {
+        self.message(format_args!("<< {message}"));
     }
 
     pub fn get_tactics_definition(&self, name: String) -> Option<&TacticsDefinition> {
@@ -133,6 +146,7 @@ impl<'a> Context {
             max_depth: self.max_depth,
             trace: self.trace.clone(),
             stepwise: self.stepwise,
+            cite_later: self.cite_later,
             fresh: self.fresh.clone(),
         }
     }
@@ -156,6 +170,7 @@ impl<'a> Context {
             max_depth: self.max_depth,
             trace: self.trace.clone(),
             stepwise: self.stepwise,
+            cite_later: self.cite_later,
             fresh: self.fresh.clone(),
         }
     }
@@ -177,6 +192,7 @@ impl<'a> Context {
             max_depth: self.max_depth,
             trace: self.trace.clone(),
             stepwise: self.stepwise,
+            cite_later: self.cite_later,
             fresh: self.fresh.clone(),
         }
     }
@@ -275,8 +291,18 @@ impl<'a> Context {
         self.db.get_theorem_formulas(label)
     }
     /// The statements which may be cited in the proof being built (those before the theorem).
+    /// Lets this context (and those made from it) cite statements after the goal's theorem.
+    pub fn set_cite_later(&mut self, cite_later: bool) {
+        self.cite_later = cite_later;
+    }
+
+    /// The theorem whose position bounds what may be cited: `None` (no bound) with `cite_later`.
+    pub fn order_bound(&self) -> Option<Label> {
+        if self.cite_later { None } else { self.theorem }
+    }
+
     pub fn statements(&self, filter: impl Fn(bool, &[u8]) -> bool) -> impl Iterator<Item = (Label, Formula, Hypotheses)> + '_ {
-        self.db.statements(self.theorem, filter)
+        self.db.statements(self.order_bound(), filter)
     }
 //    pub fn debug_formula(&self, f: &Formula) -> String {
 //        self.db.debug_formula(f)

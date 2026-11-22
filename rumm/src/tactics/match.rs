@@ -61,15 +61,15 @@ impl Tactics for Match {
         //         .ok_or(TacticsError::Error)?.0, // unknown statement
             
         // };
-        context.message(&format!("Target {}", DisplayPair(&model, &context.db)));
+        context.message(format_args!("Target {}", DisplayPair(&model, &context.db)));
 //        context.message(format!("{}", context.debug_formula(&model)));
         for m in self.matches.iter() {
             let m2 = m.0.substitute(context.variables());
-            context.message(&format!("Trying {}", DisplayPair(&m2, &context.db)));
+            context.message(format_args!("Trying {}", DisplayPair(&m2, &context.db)));
 //            context.message(format!("  {}", context.debug_formula(&m2))));
             let mut subst = Substitutions::new();
             if let std::result::Result::Ok(_) = model.unify(&m2, &mut subst) {
-                context.message(&format!(
+                context.message(format_args!(
                     "Matched {} with {}",
                     DisplayPair(&model, &context.db),
                     DisplayPair(&m2, &context.db)
@@ -83,7 +83,7 @@ impl Tactics for Match {
                     },
                     Err(e) => {
                         context.fresh_reset(mark);
-                        context.message(format!("{:?}", e).as_str());
+                        context.message(format_args!("{:?}", e));
                     },
                 }
             }

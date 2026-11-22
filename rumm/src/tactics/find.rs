@@ -23,31 +23,31 @@ trait FilterFind {
 impl dyn FilterFind {
     fn find(&self, context: &mut Context, tactics1: &TacticsExpression, formula: &FormulaExpression, tactics2: &TacticsExpression) -> TacticsResult {
         let target = formula.evaluate(context)?.substitute(context.variables());
-        context.enter(&format!("Find {}", DisplayPair(&target, &context.db)));
+        context.enter(format_args!("Find {}", DisplayPair(&target, &context.db)));
         for (label, formula) in context.clone().hypotheses().iter() {
-            context.message(&format!("Trying {}", DisplayPair(formula, &context.db)));
+            context.message(format_args!("Trying {}", DisplayPair(formula, &context.db)));
             if let Ok(step) = self.check_match(context, &target, &*formula, tactics2, |_subst| {
                 Ok(ProofStep::hyp(*label, formula.clone()))
             }) {
-                context.exit(&format!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
+                context.exit(format_args!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
                 return Ok(step);
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
-            context.message(&format!("Trying {}", DisplayPair(hyp, &context.db)));
+            context.message(format_args!("Trying {}", DisplayPair(hyp, &context.db)));
             if let Ok(step) = self.check_match(context, &target, &*hyp, tactics2, |_subst| {
                 Ok(step.clone())
             }) {
-                context.exit(&format!("Matched subgoal {}", DisplayPair(hyp, &context.db)));
+                context.exit(format_args!("Matched subgoal {}", DisplayPair(hyp, &context.db)));
                 return Ok(step);
             }
         }
         for (label, formula, hyps) in context.clone().statements(|is_axiom, label| self.filter(is_axiom, label)) {
             if let Ok(step) = self.check_match(context, &target, &formula, &tactics2,|subst| {
-                context.message(&format!("Found match with {}", DisplayPair(&label, &context.db)));
+                context.message(format_args!("Found match with {}", DisplayPair(&label, &context.db)));
                 // A citation violating a `$d` fails now, so that the next statement is tried.
                 context.db.check_distinct(context.theorem(), label, subst, context.variables(), &mut BTreeSet::new())?;
-                // context.message(&format!("  subst:{}", DisplayPair(subst, &context.db)));
+                // context.message(format_args!("  subst:{}", DisplayPair(subst, &context.db)));
                 let mut substeps = vec![];
                 let mut failed = false;
                 for (_hyp_label, hyp_formula) in hyps.iter() {
@@ -62,7 +62,7 @@ impl dyn FilterFind {
                 if failed { return Err(TacticsError::NoMatchFound); };
                 context.message("Unification success");
                 let subgoal = formula.substitute(&subst);
-                context.message(&format!("  subgoal = {}", DisplayPair(&subgoal, &context.db)));
+                context.message(format_args!("  subgoal = {}", DisplayPair(&subgoal, &context.db)));
                 let mut subgoal_subst = Substitutions::new();
                 subgoal.unify(&formula, &mut subgoal_subst)?;
                 context.db.check_distinct(context.theorem(), label, &subgoal_subst, context.variables(), &mut BTreeSet::new())?;

@@ -53,32 +53,32 @@ impl Tactics for FindHyp {
 
     fn execute(&self, context: &mut Context) -> TacticsResult {
         let target = self.formula.evaluate(context)?.substitute(context.variables());
-        context.enter(&format!("Find! {}", DisplayPair(&target, &context.db)));
+        context.enter(format_args!("Find! {}", DisplayPair(&target, &context.db)));
         for (label, formula) in context.clone().hypotheses().iter() {
-            context.message(&format!("Trying {}", DisplayPair(formula, &context.db)));
+            context.message(format_args!("Trying {}", DisplayPair(formula, &context.db)));
             match self.check_match(context, &target, &*formula, |_subst| {
                 Ok(ProofStep::hyp(*label, formula.clone()))
             }) {
                 Ok(step) => {
-                    context.exit(&format!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
+                    context.exit(format_args!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
                     return Ok(step);
                 },
                 Err(e) => {
-                    context.message(&format!("{:?}", e));
+                    context.message(format_args!("{:?}", e));
                 },
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
-            context.message(&format!("Trying {}", DisplayPair(hyp, &context.db)));
+            context.message(format_args!("Trying {}", DisplayPair(hyp, &context.db)));
             match self.check_match(context, &target, &*hyp, |_subst| {
                 Ok(step.clone())
             }) {
                 Ok(step) => {
-                    context.exit(&format!("Matched subgoal {}", DisplayPair(hyp, &context.db)));
+                    context.exit(format_args!("Matched subgoal {}", DisplayPair(hyp, &context.db)));
                     return Ok(step);
                 },
                 Err(e) => {
-                    context.message(&format!("{:?}", e));
+                    context.message(format_args!("{:?}", e));
                 },
             }
         }

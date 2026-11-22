@@ -48,7 +48,7 @@ impl Tactics for Decide {
     }
 
     fn execute(&self, context: &mut Context) -> TacticsResult {
-        context.enter(&format!("Decide {}", self.names.join(" ")));
+        context.enter(format_args!("Decide {}", self.names.join(" ")));
         context.exit("Left open");
         Ok(ProofStep::open(context.goal().clone(), Some(self.names.clone())))
     }
