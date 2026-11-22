@@ -199,6 +199,13 @@ pub fn unify(
     let (variable, mut term) = match (&a, &b) {
         (Term::Model(_), _) => (&a, b.clone()),
         (_, Term::Model(_)) => (&b, a.clone()),
+        // Two work variables of different types: bind the one that can hold the
+        // other through a conversion, so the result does not depend on argument order.
+        (Term::Work { typecode: ta, .. }, Term::Work { typecode: tb, .. })
+            if ta != tb && conversions.lookup(*tb, *ta).is_none() =>
+        {
+            (&b, a.clone())
+        }
         (Term::Work { .. }, _) => (&a, b.clone()),
         (_, Term::Work { .. }) => (&b, a.clone()),
         (Term::Node(x, xs), Term::Node(y, ys)) if x == y && xs.len() == ys.len() => {
@@ -319,30 +326,15 @@ pub fn parse_term(
     });
     let tokens: Vec<_> = tokens.by_ref().collect::<Result<_, _>>()?;
     let grammar = database.grammar_result();
-    let parse = |tokens: &[TermToken]| {
-        grammar
-            .parse_formula_with(
-                &mut tokens.iter().copied().map(Ok),
-                &grammar.typecodes(),
-                false,
-                nset,
-                &mut TermBuilder { model },
-            )
-            .map(|(term, _)| term)
-    };
-    let result = parse(&tokens);
-    // The body API permits a redundant outer grouping pair even when the
-    // database's syntax production (for example equality) has no parentheses.
-    if result.is_err()
-        && tokens.len() > 2
-        && body.split_whitespace().next() == Some("(")
-        && body.split_whitespace().last() == Some(")")
-    {
-        if let Ok(term) = parse(&tokens[1..tokens.len() - 1]) {
-            return Ok(term);
-        }
-    }
-    result
+    grammar
+        .parse_formula_with(
+            &mut tokens.iter().copied().map(Ok),
+            &grammar.typecodes(),
+            false,
+            nset,
+            &mut TermBuilder { model },
+        )
+        .map(|(term, _)| term)
 }
 
 #[cfg(test)]
@@ -461,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    fn work_setvar_and_work_class_unify_in_either_order() {
+        let db = database();
+        let conv = Conversions::new(&db);
+        let (s, c) = (work(&db, 1, "setvar"), work(&db, 2, "class"));
+        let expected = Term::Node(label(&db, "cv"), vec![s.clone()]);
+        for (x, y) in [(&s, &c), (&c, &s)] {
+            let out = unify(x, y, &Subst::default(), &conv).expect("binds through cv");
+            assert_eq!(instantiate(&c, &out), expected);
+            assert_eq!(instantiate(&s, &out), s);
+        }
+    }
+
+    #[test]
     fn occurs_check() {
         let db = database();
         let w = work(&db, 1, "wff");
@@ -494,12 +499,16 @@ mod tests {
             )
         );
         assert_eq!(
-            parse(&db, "( &C1 = A )", &mut names),
+            parse(&db, "&C1 = A", &mut names),
             Term::Node(
                 label(&db, "wceq"),
                 vec![work(&db, 102, "class"), Term::Const(label(&db, "cA"))]
             )
         );
+        // No outer-parentheses fallback: only the database grammar is accepted (0601bal A).
+        let letters = |c: char| (c == 'C').then(|| tc(&db, "class"));
+        assert!(parse_term(&db, "( &C1 = A )", &mut names, &letters, false).is_err());
+        assert!(parse_term(&db, "( ( ph -> ps ) )", &mut names, &letters, false).is_err());
         assert!(db.name_result().lookup_symbol(b"&W1").is_none());
         // A final conversion reduction delivered by knife remains a syntax node.
         let token = TermToken {
