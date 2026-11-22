@@ -133,7 +133,7 @@ impl Script {
         // is reported as that proof's failure, and the next proofs still run.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, self.cite_later, trace)
-                .and_then(|step| {
+                .and_then(|(step, context)| {
                     // A proof with an open goal (a `decide`) is not complete either.
                     let open = step.open_goals();
                     if !open.is_empty() {
@@ -146,7 +146,7 @@ impl Script {
                         )));
                     }
                     // A proof with a metavariable left is not complete.
-                    let unresolved = step.unresolved_metavariables(&self.db);
+                    let unresolved = step.unresolved_metavariables(&context);
                     if !unresolved.is_empty() {
                         return Err(TacticsError::UnresolvedMetavariables(
                             unresolved.into_iter().collect::<Vec<_>>().join(" "),
@@ -155,10 +155,10 @@ impl Script {
                     // The citations are checked again on the finished proof, whose
                     // substitutions are settled; this also gives the `$d` it needs.
                     let distinct = step.distinct_variables(&self.db, Some(theorem))?;
-                    Ok((step, distinct))
+                    Ok((step, context, distinct))
                 })
-                .map(|(step, distinct)| {
-                    let mut arr = step.as_proof_tree_array(self.db.clone());
+                .map(|(step, context, distinct)| {
+                    let mut arr = step.as_proof_tree_array(&context);
                     arr.calc_indent();
                     let mut mmp = Vec::new();
                     self.db.export_mmp(theorem, &distinct, &arr, &mut mmp);

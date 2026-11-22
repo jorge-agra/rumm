@@ -4,7 +4,7 @@ use crate::lang::ProofStep;
 use crate::lang::{Db, Display};
 use crate::parser::{Parse, Parser};
 use crate::tactics::Tactics;
-use crate::tactics::TacticsResult;
+use crate::tactics::{Proved, TacticsResult};
 use core::fmt::Formatter;
 
 /// A tactics which leaves the goal for deciders to prove, by name: `{ decide ring-eval }`.
@@ -47,9 +47,9 @@ impl Tactics for Decide {
         "Leaves the goal open, tagged with the names of the deciders which may prove it.".to_string()
     }
 
-    fn execute(&self, context: &mut Context) -> TacticsResult {
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter(format_args!("Decide {}", self.names.join(" ")));
         context.exit("Left open");
-        Ok(ProofStep::open(context.goal().clone(), Some(self.names.clone())))
+        Ok((ProofStep::open(context.goal().clone(), Some(self.names.clone())), context.subst().clone()))
     }
 }

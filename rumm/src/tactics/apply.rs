@@ -1,4 +1,5 @@
-use crate::lang::{compose_bindings, DisplayPair, Term};
+use crate::lang::{instantiate, unify, DisplayPair, Term};
+use crate::tactics::Proved;
 use metamath_rs::Label;
 use std::collections::HashMap;
 use crate::lang::SubstitutionListExpression;
@@ -69,7 +70,7 @@ impl Tactics for Apply {
         "A tactics which applies a given theorem to prove the goal.".to_string()
     }
 
-    fn execute(&self, context: &mut Context) -> TacticsResult {
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter(format_args!("Apply {}", DisplayPair(&self.theorem, &context.db)));
         // context.db.debug_formula(context.goal());
         // println!("  vars:{}", DisplayPair(context.variables(), &context.db));
@@ -90,7 +91,7 @@ impl Tactics for Apply {
         }
         if let Some((theorem_formula, hyps)) = context.get_theorem_formulas(theorem) {
             let mut subst = Substitutions::new();
-            if let Err(e) = context.goal().unify(&theorem_formula, &mut subst) {
+            if let Err(e) = context.goal_formula()?.unify(&theorem_formula, &mut subst) {
                 context.exit("Apply statement doesn't match");
                 return Err(e.into());
             }
@@ -102,18 +103,19 @@ impl Tactics for Apply {
             // context.message(format_args!("  subst:{}", DisplayPair(&subst, &context.db)));
             if hyps.len() == self.subtactics.len() {
                 let mut substeps = vec![];
+                let mut known = context.subst().clone();
                 // TODO check count!
                 for ((_hyp_label, hyp_formula), tactics) in hyps.iter().zip(&self.subtactics) {
                     let sub_goal = hyp_formula.substitute(&subst);
-                    let mut sub_context = context.with_goal(sub_goal);
-                    substeps.push(tactics.execute(&mut sub_context)?);
+                    let mut sub_context = context.with_subst(known.clone()).with_goal_formula(sub_goal);
+                    let (step, next) = tactics.execute(&mut sub_context)?;
+                    substeps.push(step);
+                    known = next;
                 }
                 context.exit("Apply Unification success");
-                Ok(ProofStep::apply(
-                    theorem,
-                    substeps.into_boxed_slice(),
-                    context.goal().clone(),
-                    Box::new(subst),
+                Ok((
+                    ProofStep::apply(theorem, substeps.into_boxed_slice(), context.goal().clone(), Box::new(subst)),
+                    known,
                 ))
             } else {
                 context.exit("Apply Hyps don't match");
@@ -128,12 +130,12 @@ impl Tactics for Apply {
 
 impl Apply {
     /// The application of a stepwise run. The goal may hold work variables, which the
-    /// statement can bind; the variables of the statement the goal doesn't determine become
-    /// fresh work variables (the subgoals can't hold the statement's own variables, which
-    /// would read as the theorem's); and the work variables bound while proving a subgoal are
-    /// substituted in the subgoals after it. The bindings are kept in the returned step, so a
-    /// branch which fails leaves none behind.
-    fn execute_stepwise(&self, context: &mut Context, theorem: Label, my_subst: Substitutions) -> TacticsResult {
+    /// statement can bind: each variable of the statement is a fresh work variable (or the
+    /// formula given to it by `with`), unified with the goal; those the goal doesn't determine
+    /// stay work variables of the subgoals. Each subgoal is the hypothesis under the bindings
+    /// returned by the tactics of the subgoals before it, so a binding made proving one is in
+    /// force in the next. A branch which fails returns no `Subst`, so it leaves no binding.
+    fn execute_stepwise(&self, context: &mut Context, theorem: Label, my_subst: Substitutions) -> TacticsResult<Proved> {
         let Some((theorem_formula, hyps)) = context.get_theorem_formulas(theorem) else {
             context.exit("Unknown theorem label");
             return Err(TacticsError::UnknownLabel(theorem));
@@ -143,63 +145,57 @@ impl Apply {
             return Err(TacticsError::WrongHypCount(self.subtactics.len(), hyps.len()));
         }
         let db = context.db.clone();
-        let unified = match db.unify_terms(context.goal(), &theorem_formula, true) {
-            Ok(unified) => unified,
-            Err(e) => {
+        let mut known = context.subst().clone();
+        let variables = db.floating_labels(theorem);
+        let mut instance: HashMap<Label, Term> = HashMap::new();
+        for variable in &variables {
+            let term = match my_subst.get(*variable) {
+                Some(given) => context.term_of(given),
+                None => {
+                    let (work, next) = known.fresh(db.statement_typecode(*variable));
+                    known = next;
+                    work
+                }
+            };
+            instance.insert(*variable, term);
+        }
+        let of_statement = |formula| {
+            context.model_term_of(formula).replace_model(&mut |variable| {
+                instance.get(&variable).cloned().ok_or(TacticsError::UnificationFailed)
+            })
+        };
+        let conclusion = of_statement(&theorem_formula)?;
+        let hypotheses = hyps.iter().map(|(_, formula)| of_statement(formula)).collect::<TacticsResult<Vec<_>>>()?;
+        // The statement is the model: a fresh variable it shares with a work variable of the
+        // goal is bound to the goal's.
+        known = match unify(&conclusion, context.goal(), &known, context.conversions()) {
+            Ok(known) => known,
+            Err(_) => {
                 context.exit("Apply statement doesn't match");
-                return Err(e);
+                return Err(TacticsError::UnificationFailed);
             }
         };
-        // What the statement leaves undetermined gets a fresh work variable, one per variable.
-        let mut fresh: HashMap<Label, Term> = HashMap::new();
-        let mut residual = |variable: Label| -> TacticsResult<Term> {
-            if let Some(term) = fresh.get(&variable) {
-                return Ok(term.clone());
-            }
-            let typecode = db.label_typecode_name(variable);
-            let formula = context.fresh_metavariable(&typecode)?;
-            let term = db.term_of(&formula, false);
-            fresh.insert(variable, term.clone());
-            Ok(term)
-        };
+        // The instance of the statement, in formulas: for the `$d` check, and for the step.
         let mut subst = Substitutions::new();
-        for variable in db.floating_labels(theorem) {
-            if let Some(given) = my_subst.get(variable) {
-                subst.insert(variable, given.clone());
-                continue;
-            }
-            let term = unified.model.get(&variable).cloned().unwrap_or(Term::Model(variable));
-            subst.insert(variable, db.formula_of(&term.replace_model(&mut residual)?)?);
-        }
-        let mut bindings = Substitutions::new();
-        for (meta, term) in unified.meta.iter() {
-            bindings.insert(*meta, db.formula_of(&term.replace_model(&mut residual)?)?);
-        }
-        // The instance of the statement must be the goal, as bound.
-        if theorem_formula.substitute(&subst).substitute(&bindings) != context.goal().substitute(&bindings) {
-            context.exit("Apply substitution doesn't match the goal");
-            return Err(TacticsError::UnificationFailed);
+        for variable in &variables {
+            subst.insert(*variable, context.formula_of(&instantiate(&instance[variable], &known))?);
         }
         if let Err(e) = db.check_distinct(context.theorem(), theorem, &subst, context.variables(), &mut BTreeSet::new()) {
             context.exit(format_args!("Apply violates $d: {:?}", e));
             return Err(e);
         }
-        let mut known = bindings.clone();
         let mut substeps = vec![];
-        for ((_hyp_label, hyp_formula), tactics) in hyps.iter().zip(&self.subtactics) {
-            let sub_goal = hyp_formula.substitute(&subst).substitute(&known);
-            let mut sub_context = context.with_goal(sub_goal);
-            let step = tactics.execute(&mut sub_context)?;
-            compose_bindings(&mut known, &step.bindings());
+        for (hypothesis, tactics) in hypotheses.iter().zip(&self.subtactics) {
+            let sub_goal = instantiate(hypothesis, &known);
+            let mut sub_context = context.with_goal_in(sub_goal, known.clone());
+            let (step, next) = tactics.execute(&mut sub_context)?;
             substeps.push(step);
+            known = next;
         }
         context.exit("Apply Unification success");
-        Ok(ProofStep::apply_binding(
-            theorem,
-            substeps.into_boxed_slice(),
-            context.goal().clone(),
-            Box::new(subst),
-            bindings,
+        Ok((
+            ProofStep::apply(theorem, substeps.into_boxed_slice(), context.goal().clone(), Box::new(subst)),
+            known,
         ))
     }
 }

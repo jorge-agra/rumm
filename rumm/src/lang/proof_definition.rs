@@ -2,37 +2,33 @@ use crate::lang::TacticsExpression;
 use crate::context::{Context, TraceSink};
 use crate::error::Result;
 use crate::lang::TacticsDict;
-use crate::lang::{compose_bindings, Db, Display};
+use crate::lang::{instantiate, Db, Display, Subst, Term};
 use crate::parser::{Parse, Parser};
 use crate::tactics::TacticsError;
 use core::fmt::Formatter;
 use std::collections::BTreeSet;
 use metamath_rs::formula::Substitutions;
 use metamath_rs::proof::ProofTreeArray;
-use metamath_rs::Formula;
 use metamath_rs::Label;
 
 #[derive(Clone)]
-/// One step in a proof
+/// One step in a proof. The work variables its results hold are bound by the `Subst` the
+/// tactics returned along with it (see `ProofStep::instantiate`).
 pub enum ProofStep {
     Apply {
         apply: Label,
         apply_on: Box<[ProofStep]>,
-        result: Formula,
+        result: Term,
         substitutions: Box<Substitutions>,
-        /// The work variables the citation bound (stepwise mode; empty in batch).
-        bindings: Box<Substitutions>,
     },
     Hyp {
         label: Label,
-        result: Formula,
-        /// The work variables matching the hypothesis bound (stepwise mode).
-        bindings: Box<Substitutions>,
+        result: Term,
     },
     /// A goal left open (stepwise mode, or `decide`): nothing proves it yet. `deciders`
     /// are the names a `{ decide ... }` tagged it with.
     Open {
-        result: Formula,
+        result: Term,
         deciders: Option<Vec<String>>,
     },
 }
@@ -41,44 +37,22 @@ impl ProofStep {
     pub fn apply(
         apply: Label,
         apply_on: Box<[ProofStep]>,
-        result: Formula,
+        result: Term,
         substitutions: Box<Substitutions>,
     ) -> Self {
-        ProofStep::Apply {
-            apply,
-            apply_on,
-            result,
-            substitutions,
-            bindings: Box::new(Substitutions::new()),
-        }
+        ProofStep::Apply { apply, apply_on, result, substitutions }
     }
 
-    /// An application which also bound work variables.
-    pub fn apply_binding(
-        apply: Label,
-        apply_on: Box<[ProofStep]>,
-        result: Formula,
-        substitutions: Box<Substitutions>,
-        bindings: Substitutions,
-    ) -> Self {
-        ProofStep::Apply { apply, apply_on, result, substitutions, bindings: Box::new(bindings) }
-    }
-
-    pub fn hyp(label: Label, result: Formula) -> Self {
-    	ProofStep::Hyp { label, result, bindings: Box::new(Substitutions::new()) }
-    }
-
-    /// A hypothesis matched by binding work variables.
-    pub fn hyp_binding(label: Label, result: Formula, bindings: Substitutions) -> Self {
-        ProofStep::Hyp { label, result, bindings: Box::new(bindings) }
+    pub fn hyp(label: Label, result: Term) -> Self {
+        ProofStep::Hyp { label, result }
     }
 
     /// A goal left open.
-    pub fn open(result: Formula, deciders: Option<Vec<String>>) -> Self {
+    pub fn open(result: Term, deciders: Option<Vec<String>>) -> Self {
         ProofStep::Open { result, deciders }
     }
 
-    pub fn result(&self) -> &Formula {
+    pub fn result(&self) -> &Term {
         match self {
             ProofStep::Apply { result: r, .. } => r,
             ProofStep::Hyp { result: r, .. } => r,
@@ -96,7 +70,7 @@ impl ProofStep {
     }
 
     /// The open goals of the proof, in order, with their deciders.
-    pub fn open_goals(&self) -> Vec<(&Formula, &Option<Vec<String>>)> {
+    pub fn open_goals(&self) -> Vec<(&Term, &Option<Vec<String>>)> {
         match self {
             ProofStep::Open { result, deciders } => vec![(result, deciders)],
             ProofStep::Apply { apply_on, .. } => apply_on.iter().flat_map(|s| s.open_goals()).collect(),
@@ -104,47 +78,26 @@ impl ProofStep {
         }
     }
 
-    /// The work variables bound anywhere in the proof, composed into one idempotent set.
-    pub fn bindings(&self) -> Substitutions {
-        let mut all = Substitutions::new();
-        self.collect_bindings(&mut all);
-        all
-    }
-
-    fn collect_bindings(&self, into: &mut Substitutions) {
+    /// The same proof with the bindings of `subst` resolved in every result. The statement
+    /// instances (`substitutions`) are formulas, written with the metavariables of the work
+    /// variables: `bindings` (from `Context::bindings`) resolves them.
+    pub fn instantiate(&self, subst: &Subst, bindings: &Substitutions) -> ProofStep {
         match self {
-            ProofStep::Apply { apply_on, bindings, .. } => {
-                compose_bindings(into, bindings);
-                for step in apply_on.iter() {
-                    step.collect_bindings(into);
-                }
-            }
-            ProofStep::Hyp { bindings, .. } => compose_bindings(into, bindings),
-            ProofStep::Open { .. } => {}
-        }
-    }
-
-    /// The same proof with the work variables of `bindings` replaced everywhere.
-    pub fn substitute_metavariables(&self, bindings: &Substitutions) -> ProofStep {
-        match self {
-            ProofStep::Apply { apply, apply_on, result, substitutions, bindings: own } => {
+            ProofStep::Apply { apply, apply_on, result, substitutions } => {
                 let mut substituted = Substitutions::new();
                 for (label, formula) in substitutions.iter() {
                     substituted.insert(*label, formula.substitute(bindings));
                 }
                 ProofStep::Apply {
                     apply: *apply,
-                    apply_on: apply_on.iter().map(|s| s.substitute_metavariables(bindings)).collect(),
-                    result: result.substitute(bindings),
+                    apply_on: apply_on.iter().map(|s| s.instantiate(subst, bindings)).collect(),
+                    result: instantiate(result, subst),
                     substitutions: Box::new(substituted),
-                    bindings: own.clone(),
                 }
             }
-            ProofStep::Hyp { label, result, bindings: own } => {
-                ProofStep::Hyp { label: *label, result: result.substitute(bindings), bindings: own.clone() }
-            }
+            ProofStep::Hyp { label, result } => ProofStep::Hyp { label: *label, result: instantiate(result, subst) },
             ProofStep::Open { result, deciders } => {
-                ProofStep::Open { result: result.substitute(bindings), deciders: deciders.clone() }
+                ProofStep::Open { result: instantiate(result, subst), deciders: deciders.clone() }
             }
         }
     }
@@ -153,18 +106,20 @@ impl ProofStep {
         &self,
         stack_buffer: &mut Vec<u8>,
         arr: &mut ProofTreeArray,
-        db: Db,
+        context: &Context,
     ) -> Option<usize> {
+        let db = &context.db;
     	match self {
     		ProofStep::Apply { apply, apply_on, result, substitutions, .. } => {
 		        let hyps = apply_on
 		            .iter()
-		            .map(|step| step.add_to_proof_tree_array(stack_buffer, arr, db.clone()))
+		            .map(|step| step.add_to_proof_tree_array(stack_buffer, arr, context))
 		            .flatten()
 		            .collect();
+                let typecode = db.get_theorem_formulas(*apply)?.0.get_typecode();
 		        db.build_proof_step(
 		            *apply,
-		            result.clone(),
+		            db.retype(&context.formula_of(result).ok()?, typecode),
 		            hyps,
 		            &substitutions,
 		            stack_buffer,
@@ -172,9 +127,10 @@ impl ProofStep {
 		        )
     		},
     		ProofStep::Hyp { label, result, .. } => {
+                let typecode = db.statement_typecode(*label);
                 db.build_proof_hyp(
                     *label,
-                    result.clone(),
+                    db.retype(&context.formula_of(result).ok()?, typecode),
                     stack_buffer,
                     arr,
                 )
@@ -186,20 +142,23 @@ impl ProofStep {
 
     /// The metavariables left in the finished proof, in its conclusions and in the
     /// substitutions of its citations. A proof which has some is not complete.
-    pub fn unresolved_metavariables(&self, db: &Db) -> BTreeSet<String> {
+    pub fn unresolved_metavariables(&self, context: &Context) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        self.collect_metavariables(db, &mut found);
+        self.collect_metavariables(context, &mut found);
         found
     }
 
-    fn collect_metavariables(&self, db: &Db, found: &mut BTreeSet<String>) {
-        db.metavariables_in(self.result(), found);
+    fn collect_metavariables(&self, context: &Context, found: &mut BTreeSet<String>) {
+        let db = &context.db;
+        if let Ok(formula) = context.formula_of(self.result()) {
+            db.metavariables_in(&formula, found);
+        }
         if let ProofStep::Apply { apply_on, substitutions, .. } = self {
             for (_, formula) in substitutions.iter() {
                 db.metavariables_in(formula, found);
             }
             for step in apply_on.iter() {
-                step.collect_metavariables(db, found);
+                step.collect_metavariables(context, found);
             }
         }
     }
@@ -229,11 +188,11 @@ impl ProofStep {
         Ok(())
     }
 
-    pub fn as_proof_tree_array(&self, db: Db) -> ProofTreeArray {
+    pub fn as_proof_tree_array(&self, context: &Context) -> ProofTreeArray {
         let mut arr = ProofTreeArray::default();
         let mut stack_buffer = vec![];
         arr.qed = self
-            .add_to_proof_tree_array(&mut stack_buffer, &mut arr, db)
+            .add_to_proof_tree_array(&mut stack_buffer, &mut arr, context)
             .unwrap();
         arr
     }
@@ -261,7 +220,7 @@ impl Parse for ProofDefinition {
 }
 
 impl ProofDefinition {
-    pub fn prove(&self, db: Db, tactics_definitions: TacticsDict, max_depth: usize, trace: Option<TraceSink>) -> std::result::Result<ProofStep, TacticsError> {
+    pub fn prove(&self, db: Db, tactics_definitions: TacticsDict, max_depth: usize, trace: Option<TraceSink>) -> std::result::Result<(ProofStep, Context), TacticsError> {
         prove_theorem(self.theorem, &self.tactics, db, tactics_definitions, max_depth, false, trace)
     }
 
@@ -274,7 +233,9 @@ impl ProofDefinition {
     }
 }
 
-/// Runs `tactics` on the statement of `theorem`, with its essential hypotheses.
+/// Runs `tactics` on the statement of `theorem`, with its essential hypotheses. Gives the proof
+/// with the bindings of its work variables resolved, and the context it was proved in (which
+/// turns its terms into formulas).
 pub fn prove_theorem(
     theorem: Label,
     tactics: &TacticsExpression,
@@ -283,7 +244,7 @@ pub fn prove_theorem(
     max_depth: usize,
     cite_later: bool,
     trace: Option<TraceSink>,
-) -> std::result::Result<ProofStep, TacticsError> {
+) -> std::result::Result<(ProofStep, Context), TacticsError> {
     let say = |text: String| {
         if let Some(trace) = &trace {
             trace(&text);
@@ -295,7 +256,10 @@ pub fn prove_theorem(
         let mut context =
             Context::new(db.clone(), theorem_formula, Some(theorem), essential_hypotheses, tactics_definitions, max_depth, trace.clone());
         context.set_cite_later(cite_later);
-        tactics.execute(&mut context)
+        let (step, subst) = tactics.execute(&mut context)?;
+        let context = context.with_subst(subst);
+        let bindings = context.bindings()?;
+        Ok((step.instantiate(context.subst(), &bindings), context))
     } else {
         say(format!("Unknown theorem {:?}!", theorem));
         Err(TacticsError::UnknownLabel(theorem))

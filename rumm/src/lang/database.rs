@@ -9,7 +9,7 @@ use core::fmt::Formatter;
 use metamath_rs::as_str;
 use metamath_rs::database::DbOptions;
 use metamath_rs::diag::StmtParseError;
-use metamath_rs::formula::Substitutions;
+use metamath_rs::formula::{Substitutions, TypeCode};
 use metamath_rs::proof::ProofTreeArray;
 use metamath_rs::verify::ProofBuilder;
 use metamath_rs::Database;
@@ -334,6 +334,24 @@ impl Db {
     pub fn label_typecode_name(&self, label: Label) -> String {
         let database = self.intern.borrow();
         as_str(database.name_result().atom_name(database.label_typecode(label))).to_string()
+    }
+
+    /// The typecode of a statement (`|-` for a provable one).
+    pub fn statement_typecode(&self, label: Label) -> TypeCode {
+        self.intern.borrow().label_typecode(label)
+    }
+
+    /// The same formula, with `typecode` as its typecode (`Formula` keeps its own, which a
+    /// formula built from a term takes from its root).
+    pub fn retype(&self, formula: &Formula, typecode: TypeCode) -> Formula {
+        match formula.get_by_path(&[]) {
+            Some(root) => {
+                let mut whole = Substitutions::new();
+                whole.insert(root, formula.clone());
+                Formula::from_float(root, typecode).substitute(&whole)
+            }
+            None => formula.clone(),
+        }
     }
 
     /// The formula of a step text without its typecode (`( ph -> ps )`), `Err` with the first

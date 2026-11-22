@@ -4,7 +4,8 @@ use crate::error::Result;
 use crate::lang::{Db, Display};
 use crate::parser::{Parse, Parser};
 use crate::tactics::Tactics;
-use crate::tactics::TacticsResult;
+use crate::lang::{unify, Term};
+use crate::tactics::{Proved, TacticsResult};
 use core::fmt::Formatter;
 
 /// A tactics which first solves subgoal,
@@ -49,16 +50,31 @@ impl Tactics for Subgoal {
         "A tactics which allows to insert a subgoal, prove it or assume it, and then move forward with the rest of the proof.".to_string()
     }
 
-    fn execute(&self, mut context: &mut Context) -> TacticsResult {
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter("Subgoal");
         let subgoal = self.subgoal.evaluate(context)?.substitute(context.variables());
-        let mut context1 = context.with_goal(subgoal.clone());
+        let mut context1 = context.with_goal_formula(subgoal);
+        let subgoal = context1.goal().clone();
         match self.tactics1.execute(&mut context1) {
-            Ok(step1) => {
+            Ok((step1, subst1)) => {
+                // The second tactics doesn't see what the first bound (0601ab changes that),
+                // but numbers its fresh work variables after the first's.
+                let before = context.subst().clone();
                 context.add_subgoal(subgoal, step1);
-                let res = self.tactics2.execute(&mut context);
+                let mut context2 = context.with_subst(before.renumbered_after(&subst1));
+                let res = self.tactics2.execute(&mut context2);
                 context.exit("Subgoal complete");
-                res
+                // What the first bound still holds for its proof step, where the second's
+                // bindings allow it.
+                res.map(|(step, mut subst)| {
+                    for (id, term) in subst1.work_bindings_since(&before) {
+                        let work = Term::Work { id, typecode: context.conversions().typecode(&term) };
+                        if let Ok(next) = unify(&work, &term, &subst, context.conversions()) {
+                            subst = next;
+                        }
+                    }
+                    (step, subst)
+                })
             },
             Err(e) => {
                 context.exit("-- Subgoal failed --");

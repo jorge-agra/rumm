@@ -10,7 +10,7 @@ use crate::lang::{Db, Display};
 use crate::parser::{Parse, Parser};
 use crate::tactics::Tactics;
 use crate::tactics::TacticsError;
-use crate::tactics::TacticsResult;
+use crate::tactics::{Proved, TacticsResult};
 use core::fmt::Formatter;
 
 
@@ -51,13 +51,13 @@ impl Tactics for FindHyp {
         "A tactics which searches for a hypothesis matching the given formula.".to_string()
     }
 
-    fn execute(&self, context: &mut Context) -> TacticsResult {
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         let target = self.formula.evaluate(context)?.substitute(context.variables());
         context.enter(format_args!("Find! {}", DisplayPair(&target, &context.db)));
         for (label, formula) in context.clone().hypotheses().iter() {
             context.message(format_args!("Trying {}", DisplayPair(formula, &context.db)));
             match self.check_match(context, &target, &*formula, |_subst| {
-                Ok(ProofStep::hyp(*label, formula.clone()))
+                Ok((ProofStep::hyp(*label, context.term_of(formula)), context.subst().clone()))
             }) {
                 Ok(step) => {
                     context.exit(format_args!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
@@ -69,12 +69,13 @@ impl Tactics for FindHyp {
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
-            context.message(format_args!("Trying {}", DisplayPair(hyp, &context.db)));
-            match self.check_match(context, &target, &*hyp, |_subst| {
-                Ok(step.clone())
+            let hyp = context.formula_of(&context.instantiate(hyp))?;
+            context.message(format_args!("Trying {}", DisplayPair(&hyp, &context.db)));
+            match self.check_match(context, &target, &hyp, |_subst| {
+                Ok((step.clone(), context.subst().clone()))
             }) {
                 Ok(step) => {
-                    context.exit(format_args!("Matched subgoal {}", DisplayPair(hyp, &context.db)));
+                    context.exit(format_args!("Matched subgoal {}", DisplayPair(&hyp, &context.db)));
                     return Ok(step);
                 },
                 Err(e) => {
@@ -88,12 +89,12 @@ impl Tactics for FindHyp {
 }
 
 impl FindHyp {
-    fn check_match<F>(&self, context: &Context, target: &Formula, formula: &Formula, make_proof_step: F) -> TacticsResult
-        where F: Fn(&Box<Substitutions>) -> TacticsResult {
+    fn check_match<F>(&self, context: &Context, target: &Formula, formula: &Formula, make_proof_step: F) -> TacticsResult<Proved>
+        where F: Fn(&Box<Substitutions>) -> TacticsResult<Proved> {
         let mut subst = Substitutions::new();
         formula.unify(&target, & mut subst)?;
-        let step1 = make_proof_step(&Box::new(subst.clone()))?;
-        let mut context2 = context.with_variables(&subst);
+        let (step1, subst1) = make_proof_step(&Box::new(subst.clone()))?;
+        let mut context2 = context.with_variables(&subst).with_subst(subst1);
         context2.add_subgoal(step1.result().clone(), step1);
         Ok(self.tactics.execute(&mut context2)?)
     }

@@ -534,3 +534,25 @@ fn absval_by_definition_with_its_arguments_left_out_on_setmm() {
     assert_eq!(open[0], "|- ( A e. CC -> A e. CC )");
     assert!(open[1].starts_with("|- ( A e. CC -> ( sqrt ` ") && open[1].ends_with(" e. _V )"), "{}", open[1]);
 }
+
+/// A binding made in the first subgoal holds a fresh work variable which the second binds:
+/// the third goal has both resolved. `thr` gives `&W1` (its `ps`) to its three goals; `ax-1`
+/// closes the first, `( ph -> &W1 )`, binding `&W1` to `( &W2 -> ph )`; the hypothesis closes
+/// the second, `( ( &W2 -> ph ) -> ch )`, binding `&W2` to `ps`; the third, `( &W1 -> th )`,
+/// is left open as `( ( ps -> ph ) -> th )`.
+#[test]
+fn a_binding_chain_across_three_subgoals_is_resolved_in_the_last() {
+    let mut session = Session::on(&fixture("chain.mm"));
+    let state = json!({ "theorem": null, "dv": [], "steps": [
+        step("h1", "|- ( ( ps -> ph ) -> ch )", Some("x.1"), &[]),
+        step("qed", "|- ( ph -> ( ch -> th ) )", None, &[]),
+    ] });
+    let r = session.apply(&state, "qed", "{ apply ~thr { apply ~ax-1 } ! ? }");
+    ok(&r);
+    assert_eq!(exprs(&r["open"]), ["|- ( ( ps -> ph ) -> th )"]);
+    let state = &r["state"];
+    assert_eq!(step_of(state, "s1")["ref"], json!("ax-1"));
+    assert_eq!(step_of(state, "s1")["expr"], json!("|- ( ph -> ( ps -> ph ) )"));
+    assert_eq!(step_of(state, "qed")["hyps"], json!(["s1", "1", "s2"]));
+    assert!(!r.to_string().contains('&'), "{}", r);
+}
