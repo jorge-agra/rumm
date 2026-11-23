@@ -220,6 +220,31 @@ impl Db {
         self.intern.borrow()
     }
 
+    /// Points each step of `arr` which cites the `$f` of a variable of `theorem`'s frame at the
+    /// `$f` which types it in that frame. A database may type a variable by a local `$f` in one
+    /// block and by a global one later (set.mm's `vx.tru` and `vx`, around `trujust`), and the
+    /// grammar writes formulas with the global one, which the proof of `theorem` can't cite.
+    pub fn use_frame_floats(&self, theorem: Label, arr: &mut ProofTreeArray) {
+        let database = self.intern.borrow();
+        let Some(frame) = database.get_frame(theorem) else { return };
+        let nset = database.name_result();
+        let mut own: HashMap<String, metamath_rs::statement::StatementAddress> = HashMap::new();
+        for label in frame.floating() {
+            if let (Some(name), Some(lookup)) = (Self::variable_name(&database, label), nset.lookup_label(nset.atom_name(label))) {
+                own.insert(name, lookup.address);
+            }
+        }
+        for tree in arr.trees.iter_mut() {
+            let sref = database.statement_by_address(tree.address);
+            if sref.statement_type() != StatementType::Floating || !tree.children.is_empty() {
+                continue;
+            }
+            if let Some(address) = own.get(as_str(sref.math_at(1).slice)) {
+                tree.address = *address;
+            }
+        }
+    }
+
     /// The `$f` labels of a typecode, in database order.
     pub fn floating_of_typecode(&self, typecode: TypeCode) -> Vec<Label> {
         let database = self.intern.borrow();

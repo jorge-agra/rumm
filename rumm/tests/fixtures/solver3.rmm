@@ -715,8 +715,10 @@ proof ~norasslem2 { use tauto }
 proof ~norasslem3 { use tauto }
 proof ~norass { use tauto }
 
-// proof ~trujust { use tauto }
-// proof ~df-tru { use tauto }
+// mm-tactics comments these two out: rumm used to panic writing them out (`trujust` types its
+// variables by the local `vx.tru` and `vy.tru`).
+proof ~trujust { use tauto }
+proof ~df-tru { use tauto }
 proof ~tru { use tauto }
 proof ~dftru2 { use tauto }
 proof ~trut { use tauto }

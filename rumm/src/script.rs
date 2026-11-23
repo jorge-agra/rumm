@@ -169,6 +169,7 @@ impl Script {
             ExportError::WorkVariables(left) => fail(TacticsError::UnresolvedMetavariables(self.work_variable_names(&left))),
             ExportError::Build(message) => Failure::new("export", message),
         })?;
+        self.db.use_frame_floats(theorem, &mut arr);
         arr.calc_indent();
         let mut mmp = Vec::new();
         self.db.export_mmp(theorem, &distinct, &arr, &mut mmp);

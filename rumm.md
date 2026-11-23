@@ -257,7 +257,7 @@ A proof may only cite statements which come before its theorem in the database, 
 
 Two more switches change what a proof may be, as MMX's tactic options do (0601ad). With `--fill-setvars`, each setvar work variable a proof leaves unbound becomes a setvar of the database which the proof doesn't use (a fresh bound variable), in database order; a work variable of another typecode left unbound still fails the proof. With `--adopt-dv`, a `$d` a citation needs and the theorem doesn't declare is exported with the proof (`$d ph x`) instead of refusing it; a `$d` whose two sides share a variable is refused either way. The `prove` and `apply` requests take them as the fields `fill_setvars` and `adopt_dv` (and `cite_later`).
 
-The command line prints the trace of each proof search, then its outcome and proof. The switch `--quiet` leaves out the trace: each proof prints only its `Proof for "<label>":` header, `Success` and the proof, or `Failure: ...`. On long scripts most of the time goes to the trace (the 784 proofs of mm-tactics' `solver3.rmm` print 75 MB of it).
+The command line prints the trace of each proof search, then its outcome and proof. The switch `--quiet` leaves out the trace: each proof prints only its `Proof for "<label>":` header, `Success` and the proof, or `Failure: ...`. On long scripts most of the time goes to the trace (the 786 proofs of mm-tactics' `solver3.rmm` print 75 MB of it).
 
 ## Failures
 

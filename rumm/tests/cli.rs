@@ -330,16 +330,17 @@ fn sample_proofs_on_setmm() {
 }
 
 /// `solver3.rmm` of mm-tactics (a port of MM1's `tauto`), on `solver3.mm` (set.mm cut after its
-/// last goal, `re2luk3`): every one of its 784 propositional tautologies is proved. Its proofs
+/// last goal, `re2luk3`): every one of its 786 propositional tautologies is proved, `trujust` and
+/// `df-tru` included (mm-tactics comments them out: rumm panicked writing them out). Its proofs
 /// cite `tru`, `pm2.18i`... which come after most of the goals, hence `--cite-later`; `simp-11l`
 /// and `simp-11r` nest deeper than the default depth limit.
 #[test]
-fn solver3_proves_its_784_tautologies() {
+fn solver3_proves_its_786_tautologies() {
     let output = rumm(&fixtures(), &["--quiet", "--cite-later", "--max-depth", "1000", "solver3.rmm"]);
     let out = stdout(&output);
     assert!(output.status.success(), "{}", stderr(&output));
     let proofs = out.matches("Proof for \"").count();
-    assert_eq!(proofs, 784, "every proof is run");
+    assert_eq!(proofs, 786, "every proof is run");
     let failed: Vec<String> = out
         .split("Proof for \"")
         .skip(1)
@@ -471,4 +472,23 @@ fn adopt_dv_exports_the_distinct_variables_a_proof_needs() {
     assert_eq!(results[0], "Success", "{}", out);
     assert!(section(&out, 1).lines().any(|l| l == "$d ph x"), "{}", out);
     assert!(results[1].contains("both contain x"), "{}", out);
+}
+
+/// `id` from `ax-mp`, `ax-1` and `ax-2` on a minimal propositional database (Metamath list,
+/// "Work variables for knife-based tools", November 2026). Only the first `ax-1` is given a
+/// substitution: the other variables are work variables the later subproofs bind (0601ac).
+#[test]
+fn id_from_the_first_two_axioms() {
+    let output = rumm(&fixtures(), &["--quiet", "id.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    for line in [
+        "1::ax-1        |- ( ph -> ( ph -> ph ) )",
+        "2::ax-1         |- ( ph -> ( ( ph -> ph ) -> ph ) )",
+        "3::ax-2         |- ( ( ph -> ( ( ph -> ph ) -> ph ) ) -> ( ( ph -> ( ph -> ph ) ) -> ( ph -> ph ) ) )",
+        "4:2,3:ax-mp    |- ( ( ph -> ( ph -> ph ) ) -> ( ph -> ph ) )",
+        "qed:1,4:ax-mp |- ( ph -> ph )",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{} missing in {}", line, out);
+    }
 }
