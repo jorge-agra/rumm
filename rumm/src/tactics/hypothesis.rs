@@ -52,8 +52,8 @@ impl Tactics for Hypothesis {
                 return Ok((step.clone(), context.subst().clone()));
             }
         }
-        if context.stepwise() {
-            // A goal with work variables may become a hypothesis by binding them.
+        // A goal with work variables may become a hypothesis by binding them.
+        if goal.has_work() {
             for (label, hyp) in context.hypotheses().iter() {
                 if let Ok(subst) = unify(&goal, hyp, context.subst(), context.conversions()) {
                     context.exit("Matched hypothesis, binding work variables");

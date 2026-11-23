@@ -1,4 +1,4 @@
-use crate::lang::{instance_of, instantiate, unify, DisplayPair, Instance, Term, Var, VarMap};
+use crate::lang::{instantiate, unify, DisplayPair, Instance, Term, Var, VarMap};
 use crate::tactics::Proved;
 use metamath_rs::Label;
 use std::collections::HashMap;
@@ -88,46 +88,7 @@ impl Tactics for Apply {
             context.exit("Apply statement is not before the theorem");
             return Err(TacticsError::CitedAfterGoal(context.db.label_name(theorem)));
         }
-        if context.stepwise() {
-            return self.execute_stepwise(context, theorem, my_subst);
-        }
-        let Some((conclusion, hyps)) = context.statement_terms(theorem) else {
-            context.exit("Unknown theorem label");
-            return Err(TacticsError::UnknownLabel(theorem));
-        };
-        // The variables of the statement are bound to the parts of the goal they face; those
-        // the goal doesn't determine are the statement's own (unless `with` gives them).
-        let mut map = VarMap::new();
-        if !context.goal_term().match_model(&conclusion, &mut map) {
-            context.exit("Apply statement doesn't match");
-            return Err(TacticsError::UnificationFailed);
-        }
-        for (var, term) in my_subst {
-            map.insert(var, term);
-        }
-        let instance = instance_of(&map);
-        let checked: Instance = instance.iter().map(|(l, t)| (*l, t.substitute(context.variables()))).collect();
-        if let Err(e) = context.db.check_distinct_terms(context.theorem(), theorem, &checked, &mut BTreeSet::new()) {
-            context.exit(format_args!("Apply violates $d: {:?}", e));
-            return Err(e);
-        }
-        if hyps.len() != self.subtactics.len() {
-            context.exit("Apply Hyps don't match");
-            return Err(TacticsError::WrongHypCount(self.subtactics.len(), hyps.len()));
-        }
-        let mut substeps = vec![];
-        let mut known = context.subst().clone();
-        for ((_hyp_label, hypothesis), tactics) in hyps.iter().zip(&self.subtactics) {
-            let sub_goal = hypothesis.substitute(&map).rigid();
-            let mut sub_context = context.with_goal_in(sub_goal, known.clone());
-            let (step, next) = tactics.execute(&mut sub_context)?;
-            substeps.push(step);
-            known = next;
-        }
-        let step = ProofStep::apply(theorem, substeps.into_boxed_slice(), context.goal().clone(), Box::new(instance));
-        Self::recheck_distinct(context, &step, &known)?;
-        context.exit("Apply Unification success");
-        Ok((step, known))
+        self.execute_two_sided(context, theorem, my_subst)
     }
 }
 
@@ -146,13 +107,13 @@ impl Apply {
         Ok(())
     }
 
-    /// The application of a stepwise run. The goal may hold work variables, which the
-    /// statement can bind: each variable of the statement is a fresh work variable (or the
+    /// The application, in a batch run as in a stepwise request (0601ac). The goal may hold
+    /// work variables, which the statement can bind: each variable of the statement is a fresh work variable (or the
     /// formula given to it by `with`), unified with the goal; those the goal doesn't determine
     /// stay work variables of the subgoals. Each subgoal is the hypothesis under the bindings
     /// returned by the tactics of the subgoals before it, so a binding made proving one is in
     /// force in the next. A branch which fails returns no `Subst`, so it leaves no binding.
-    fn execute_stepwise(&self, context: &mut Context, theorem: Label, my_subst: VarMap) -> TacticsResult<Proved> {
+    fn execute_two_sided(&self, context: &mut Context, theorem: Label, my_subst: VarMap) -> TacticsResult<Proved> {
         let Some((conclusion, hyps)) = context.statement_terms(theorem) else {
             context.exit("Unknown theorem label");
             return Err(TacticsError::UnknownLabel(theorem));

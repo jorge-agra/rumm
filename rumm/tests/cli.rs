@@ -99,16 +99,14 @@ fn depth_budget_is_set_on_the_command_line() {
 }
 
 #[test]
-fn an_export_error_fails_that_proof_only() {
+fn a_variable_no_goal_fixes_is_proved_as_a_work_variable() {
+    // `ax-mp`'s `ph` is a work variable, which `!` binds from the hypotheses (0601ac); it used
+    // to be left without substitution, and the export failed.
     let output = rumm(&fixtures(), &["export_panic.rmm"]);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let results = outcomes(&out);
-    assert_eq!(results.len(), 2, "{}", out);
-    // Reported as an ordinary failure: nothing panics (0601e).
-    assert!(results[0].starts_with("Failure: ") && !results[0].contains("panic"), "{:?}", results);
-    assert!(results[0].contains("No substitution for wph"), "{:?}", results);
-    assert_eq!(results[1], "Success");
+    assert_eq!(outcomes(&out), vec!["Success", "Success"], "{}", out);
+    assert!(section(&out, 1).contains("qed:1,2:ax-mp |- ps"), "{}", out);
     assert!(out.contains("df-tru"), "the later proof is exported");
 }
 
@@ -409,15 +407,20 @@ fn a_metavariable_never_reaches_a_complete_proof() {
     assert!(output.status.success(), "{}{}", out, stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 3, "{}", out);
-    // Unbound, left in the proof: reported, with its name; no proof exported.
-    assert_eq!(results[0], "Failure: UnresolvedMetavariables(\"&W1\")", "{:?}", results);
-    assert!(!section(&out, 1).contains("qed::"), "{}", section(&out, 1));
-    // Bound by a `match`: substituted, complete, and no metavariable in the export.
-    assert_eq!(results[1], "Success", "{:?}", results);
+    // A work variable given for a variable is bound by the goal, as in a stepwise request
+    // (0601ac): the proofs are complete, with no work variable in the export.
+    assert_eq!(results, vec!["Success"; 3], "{:?}", results);
+    assert!(section(&out, 1).contains("qed::id |- ( ph -> ph )"));
     assert!(section(&out, 2).contains("qed::id |- ( ph -> ph )"));
-    assert!(!section(&out, 2).contains("rumm.mv."), "{}", section(&out, 2));
-    // The `df-mod` justify shape: a metavariable given for a variable stays in the proof.
-    assert_eq!(results[2], "Failure: UnresolvedMetavariables(\"&C2\")", "{:?}", results);
+    assert!(section(&out, 3).contains("qed::eqid |- c0 = c0"));
+    for line in out.lines().filter(|l| l.starts_with("qed:") || l.starts_with("$=")) {
+        assert!(!line.contains('&'), "{}", out);
+    }
+    // A work variable which nothing binds: reported, with its name; no proof exported.
+    let output = rumm(&fixtures(), &["loose.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
+    assert!(!section(&out, 1).contains("qed:"), "{}", section(&out, 1));
 }
 
 /// A database declaring a symbol reserved for work variables is refused at load: one error
@@ -430,4 +433,14 @@ fn a_database_declaring_a_reserved_symbol_runs_no_proof() {
     let all = format!("{}{}", out, err);
     assert!(all.contains("\"&W1\""), "{}", all);
     assert!(!all.contains("Redeclared") && !all.contains("Proof for"), "{}", all);
+}
+
+/// A batch run binds work variables as a stepwise request does (0601ac): the middle formula of
+/// the inner `syl` is fixed by its first subproof, with no `with`.
+#[test]
+fn a_batch_proof_leaves_a_middle_formula_to_its_subproofs() {
+    let output = rumm(&fixtures(), &["chain3.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    assert!(out.contains("( ps -> th )") && out.contains("( ch -> th )"), "{}", out);
 }
