@@ -259,7 +259,7 @@ The command line prints the trace of each proof search, then its outcome and pro
 
 ## Failures
 
-A proof which cannot be built, or whose export panics (for instance because a work variable was left unbound), is reported as `Failure` for that proof; the following proofs still run. Errors in loading the database or the script are reported with their diagnostic and file, and rumm exits with status 1.
+A proof which cannot be built or written out is reported as `Failure` for that proof: an open goal (`OpenGoals`), a work variable left unbound (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation which lacks the substitution of one of its variables (`While building proof using ax-mp: No substitution for wph`). Nothing panics; the following proofs still run. Errors in loading the database or the script are reported with their diagnostic and file, and rumm exits with status 1.
 
 ## Theorems
 

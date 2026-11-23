@@ -38,6 +38,11 @@ impl Default for Subst {
 }
 
 impl Subst {
+    /// No binding, the fresh work variables numbered from `next`.
+    pub fn starting_at(next: u32) -> Self {
+        Self { bindings: None, next }
+    }
+
     /// Adds a binding without modifying this value. Callers constructing bindings
     /// directly must keep them acyclic; `unify` checks this automatically.
     pub fn extend(&self, id: u32, term: Term) -> Self {

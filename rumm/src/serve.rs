@@ -119,7 +119,7 @@ fn handle_apply(engine: &mut Engine, id: &Value, request: &Map<String, Value>, t
     let unchanged = request.get("state").cloned().unwrap_or(Value::Null);
     let rejected = |error: Failure, open: Vec<Value>, warnings: Vec<String>| {
         json!({ "id": id, "ok": false, "produced": [], "updated": [], "removed": [], "state": unchanged, "open": open,
-                "proved": false, "error": error, "warnings": warnings })
+                "unbound": [], "proved": false, "error": error, "warnings": warnings })
     };
     let apply = match parse_apply(request) {
         Ok(apply) => apply,
@@ -135,7 +135,7 @@ fn handle_apply(engine: &mut Engine, id: &Value, request: &Map<String, Value>, t
     let outcome = engine.apply(&apply, trace);
     match outcome.result {
         Ok(done) => json!({ "id": id, "ok": true, "produced": done.produced, "updated": done.updated, "removed": done.removed,
-                            "state": done.state, "open": done.open, "proved": done.proved,
+                            "state": done.state, "open": done.open, "unbound": done.unbound, "proved": done.proved,
                             "error": null, "warnings": outcome.warnings }),
         Err(error) => rejected(error, still_open, outcome.warnings),
     }

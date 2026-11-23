@@ -151,6 +151,8 @@ pub struct Parser<'a> {
     ignore_load: bool,
     /// What the parser noticed without failing, e.g. a skipped `load`.
     pub warnings: Vec<String>,
+    /// The highest index of each work variable letter the text uses (`&W3`).
+    pub highest: std::collections::BTreeMap<char, usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -162,7 +164,8 @@ impl<'a> Parser<'a> {
     pub fn from_str(filename: String, str: &'a str) -> Self {
         let mut db = Db::default();
         // The metavariables the script uses are declared when it loads its database.
-        let _ = db.require_metavariables(&scan_metavariables(str));
+        let highest = scan_metavariables(str);
+        let _ = db.require_metavariables(&highest);
         Parser {
             filename,
             lexer: Token::lexer(str),
@@ -171,6 +174,7 @@ impl<'a> Parser<'a> {
             debug: true,
             ignore_load: false,
             warnings: Vec::new(),
+            highest,
         }
     }
 
@@ -178,7 +182,8 @@ impl<'a> Parser<'a> {
     /// the text uses are declared in it, and a `load` directive is skipped with a warning
     /// when `ignore_load` is set.
     pub fn with_db(filename: String, str: &'a str, mut db: Db, ignore_load: bool) -> Result<Self> {
-        db.require_metavariables(&scan_metavariables(str))?;
+        let highest = scan_metavariables(str);
+        db.require_metavariables(&highest)?;
         Ok(Parser {
             filename,
             lexer: Token::lexer(str),
@@ -187,6 +192,7 @@ impl<'a> Parser<'a> {
             debug: true,
             ignore_load,
             warnings: Vec::new(),
+            highest,
         })
     }
 
@@ -358,7 +364,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn parse_formula(&mut self) -> Result<Formula> {
+    /// A formula of the script, as a term: its variables are constants, its metavariables
+    /// (`&W1`) work variables.
+    pub fn parse_mm_term(&mut self) -> Result<Term> {
+        let formula = self.parse_mm_formula()?;
+        Ok(self.term_of(&formula))
+    }
+
+    /// The term of a formula of the script.
+    pub fn term_of(&self, formula: &Formula) -> Term {
+        self.db.term_of(formula, false, &|label| self.db.work_of_label(label))
+    }
+
+    pub fn parse_formula(&mut self) -> Result<Term> {
         match self.parse_optional_formula() {
             Ok(Some(formula)) => Ok(formula),
             Ok(None) => Err(self.parse_error(
@@ -369,11 +387,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn parse_optional_formula(&mut self) -> Result<Option<Formula>> {
+    pub fn parse_optional_formula(&mut self) -> Result<Option<Term>> {
         match self.next_token() {
             Some(Token::CurlyBracketClose) => Ok(None),
             Some(Token::FormulaStart) => {
-                Ok(Some(self.parse_mm_formula()?))
+                Ok(Some(self.parse_mm_term()?))
             }
             Some(token) => Err(self.parse_error(
                 "A formula, within dollar signs '$ ... $'.",
@@ -468,7 +486,7 @@ impl<'a> Parser<'a> {
                 Some(token) => Err(self.parse_error("A tactics name", token)),
                 None => Err(self.unexpected_end_of_file("A tactics name")),
             },
-            Some(Token::FormulaStart) => Ok(Some(Expression::Formula(FormulaExpression::Formula(self.parse_mm_formula()?)))),
+            Some(Token::FormulaStart) => Ok(Some(Expression::Formula(FormulaExpression::Formula(self.parse_mm_term()?)))),
             Some(Token::WithKeyword) => Ok(Some(Expression::SubstitutionList(SubstitutionListExpression::parse(self)?))),
             Some(Token::CurlyBracketClose) => Ok(None),
             Some(token) => Err(self.parse_error(
@@ -526,6 +544,7 @@ impl<'a> Parser<'a> {
             proof_definitions,
         );
         script.warnings = self.warnings.clone();
+        script.highest = self.highest.clone();
         Ok(script)
     }
 

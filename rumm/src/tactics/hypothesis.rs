@@ -41,13 +41,13 @@ impl Tactics for Hypothesis {
         context.enter("!");
         let goal = context.instantiate(context.goal());
         for (label, hyp) in context.hypotheses().iter() {
-            if goal == context.instantiate(&context.term_of(hyp)) {
+            if goal.same(&context.instantiate(hyp)) {
                 context.exit("Matched hypothesis!");
                 return Ok((ProofStep::hyp(*label, context.goal().clone()), context.subst().clone()));
             }
         }
         for (hyp, step) in context.subgoals().iter() {
-            if goal == context.instantiate(hyp) {
+            if goal.same(&context.instantiate(hyp)) {
                 context.exit("Matched subgoal!");
                 return Ok((step.clone(), context.subst().clone()));
             }
@@ -55,10 +55,9 @@ impl Tactics for Hypothesis {
         if context.stepwise() {
             // A goal with work variables may become a hypothesis by binding them.
             for (label, hyp) in context.hypotheses().iter() {
-                let hyp = context.term_of(hyp);
-                if let Ok(subst) = unify(&goal, &hyp, context.subst(), context.conversions()) {
+                if let Ok(subst) = unify(&goal, hyp, context.subst(), context.conversions()) {
                     context.exit("Matched hypothesis, binding work variables");
-                    return Ok((ProofStep::hyp(*label, hyp), subst));
+                    return Ok((ProofStep::hyp(*label, hyp.clone()), subst));
                 }
             }
         }

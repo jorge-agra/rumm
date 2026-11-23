@@ -53,8 +53,7 @@ impl Tactics for Subgoal {
     fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter("Subgoal");
         let subgoal = self.subgoal.evaluate(context)?.substitute(context.variables());
-        let mut context1 = context.with_goal_formula(subgoal);
-        let subgoal = context1.goal().clone();
+        let mut context1 = context.with_goal(subgoal.clone());
         match self.tactics1.execute(&mut context1) {
             Ok((step1, subst1)) => {
                 // The second tactics doesn't see what the first bound (0601ab changes that),

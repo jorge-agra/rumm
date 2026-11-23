@@ -3,7 +3,10 @@ use crate::lang::{Db, Display};
 use crate::lang::{prove_theorem, TacticsExpression, ProofDefinition, TacticsDefinition, TacticsDict};
 use crate::parser::{Parse, Parser};
 use crate::tactics::TacticsError;
-use crate::context::{DEFAULT_MAX_DEPTH, TraceSink};
+use crate::context::{Naming, DEFAULT_MAX_DEPTH, TraceSink};
+use crate::lang::ExportError;
+use metamath_rs::formula::TypeCode;
+use std::collections::BTreeMap;
 use core::fmt::{Debug, Formatter};
 use metamath_rs::Label;
 use serde::Serialize;
@@ -13,7 +16,6 @@ use std::cell::RefCell;
 use std::io::{self, BufWriter, Write};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub struct Script {
     pub(crate) db: Db,
@@ -28,6 +30,9 @@ pub struct Script {
     pub quiet: bool,
     /// What the parser noticed without failing (e.g. a `load` it skipped).
     pub warnings: Vec<String>,
+    /// The highest index of each work variable letter the script uses (`&W3`): the work
+    /// variables a proof creates are named after them.
+    pub highest: BTreeMap<char, usize>,
 }
 
 impl Debug for Script {
@@ -65,6 +70,7 @@ impl Script {
             cite_later: false,
             quiet: false,
             warnings: Vec::new(),
+            highest: BTreeMap::new(),
         }
     }
 
@@ -121,7 +127,9 @@ impl Script {
         Ok(Proof::from_mmp(self.db.label_name(theorem), &mmp, &distinct))
     }
 
-    /// The `.mmp` text of a proof, with the `$d` it needs.
+    /// The `.mmp` text of a proof, with the `$d` it needs. A proof with an open goal or a work
+    /// variable left, or one which can't be written out, is that proof's failure; the next
+    /// proofs still run.
     fn run_proof(
         &self,
         theorem: Label,
@@ -129,47 +137,46 @@ impl Script {
         trace: Option<TraceSink>,
         max_depth: usize,
     ) -> std::result::Result<(String, BTreeSet<(String, String)>), Failure> {
-        // A panic while proving or exporting one proof (e.g. an unbound work variable)
-        // is reported as that proof's failure, and the next proofs still run.
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let fail = |error: TacticsError| Failure::from_tactics_error(&error);
+        let (step, _context) =
             prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, self.cite_later, trace)
-                .and_then(|(step, context)| {
-                    // A proof with an open goal (a `decide`) is not complete either.
-                    let open = step.open_goals();
-                    if !open.is_empty() {
-                        let deciders: Vec<String> =
-                            open.iter().filter_map(|(_, d)| d.as_ref()).flatten().cloned().collect();
-                        return Err(TacticsError::OpenGoals(format!(
-                            "{} goal(s) left open{}",
-                            open.len(),
-                            if deciders.is_empty() { String::new() } else { format!(" for the deciders {}", deciders.join(" ")) }
-                        )));
-                    }
-                    // A proof with a metavariable left is not complete.
-                    let unresolved = step.unresolved_metavariables(&context);
-                    if !unresolved.is_empty() {
-                        return Err(TacticsError::UnresolvedMetavariables(
-                            unresolved.into_iter().collect::<Vec<_>>().join(" "),
-                        ));
-                    }
-                    // The citations are checked again on the finished proof, whose
-                    // substitutions are settled; this also gives the `$d` it needs.
-                    let distinct = step.distinct_variables(&self.db, Some(theorem))?;
-                    Ok((step, context, distinct))
-                })
-                .map(|(step, context, distinct)| {
-                    let mut arr = step.as_proof_tree_array(&context);
-                    arr.calc_indent();
-                    let mut mmp = Vec::new();
-                    self.db.export_mmp(theorem, &distinct, &arr, &mut mmp);
-                    (String::from_utf8_lossy(&mmp).into_owned(), distinct)
-                })
-        }));
-        match outcome {
-            Ok(Ok(done)) => Ok(done),
-            Ok(Err(error)) => Err(Failure::from_tactics_error(&error)),
-            Err(panic) => Err(Failure::from_panic(panic)),
+                .map_err(fail)?;
+        // A proof with an open goal (a `decide`) is not complete either.
+        let open = step.open_goals();
+        if !open.is_empty() {
+            let deciders: Vec<String> = open.iter().filter_map(|(_, d)| d.as_ref()).flatten().cloned().collect();
+            return Err(fail(TacticsError::OpenGoals(format!(
+                "{} goal(s) left open{}",
+                open.len(),
+                if deciders.is_empty() { String::new() } else { format!(" for the deciders {}", deciders.join(" ")) }
+            ))));
         }
+        // A proof with a work variable left is not complete.
+        let left = step.work_variables(&self.db);
+        if !left.is_empty() {
+            return Err(fail(TacticsError::UnresolvedMetavariables(self.work_variable_names(&left))));
+        }
+        // The citations are checked again on the finished proof, whose instances are settled;
+        // this also gives the `$d` it needs.
+        let distinct = step.distinct_variables(&self.db, Some(theorem)).map_err(fail)?;
+        let mut arr = step.as_proof_tree_array(&self.db).map_err(|e| match e {
+            ExportError::WorkVariables(left) => fail(TacticsError::UnresolvedMetavariables(self.work_variable_names(&left))),
+            ExportError::Build(message) => Failure::new("export", message),
+        })?;
+        arr.calc_indent();
+        let mut mmp = Vec::new();
+        self.db.export_mmp(theorem, &distinct, &arr, &mut mmp);
+        Ok((String::from_utf8_lossy(&mmp).into_owned(), distinct))
+    }
+
+    /// The names of work variables, separated by spaces (fresh ones named after those of the
+    /// script).
+    fn work_variable_names(&self, left: &[(u32, TypeCode)]) -> String {
+        let mut naming = Naming::new(self.highest.clone());
+        left.iter()
+            .map(|(id, typecode)| naming.text(&self.db, *id, *typecode).unwrap_or_else(|_| "&?".to_string()))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

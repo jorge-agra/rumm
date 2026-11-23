@@ -22,7 +22,6 @@ use lang::{Db, TacticsExpression};
 use metamath_rs::Label;
 use parser::{Parse, Parser};
 use std::fs;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Stack size of the thread which proves. Tactics nest as deep as the depth budget allows,
 /// and each level uses several Rust stack frames.
@@ -82,8 +81,7 @@ impl Engine {
     /// proving is a failure of kind `panic`.
     pub fn prove(&mut self, request: &ProveRequest, trace: Option<TraceSink>) -> ProveOutcome {
         let mut warnings = Vec::new();
-        let proof = catch_unwind(AssertUnwindSafe(|| self.try_prove(request, trace, &mut warnings)))
-            .unwrap_or_else(|panic| Err(Failure::from_panic(panic)));
+        let proof = self.try_prove(request, trace, &mut warnings);
         ProveOutcome { proof, warnings }
     }
 

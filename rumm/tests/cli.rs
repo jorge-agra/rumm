@@ -99,13 +99,14 @@ fn depth_budget_is_set_on_the_command_line() {
 }
 
 #[test]
-fn panic_while_building_a_proof_fails_that_proof_only() {
+fn an_export_error_fails_that_proof_only() {
     let output = rumm(&fixtures(), &["export_panic.rmm"]);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 2, "{}", out);
-    assert!(results[0].starts_with("Failure: panic:"), "{:?}", results);
+    // Reported as an ordinary failure: nothing panics (0601e).
+    assert!(results[0].starts_with("Failure: ") && !results[0].contains("panic"), "{:?}", results);
     assert!(results[0].contains("No substitution for wph"), "{:?}", results);
     assert_eq!(results[1], "Success");
     assert!(out.contains("df-tru"), "the later proof is exported");

@@ -71,7 +71,8 @@ accepts as is, with no relabelling.
 | `unknown-method` | `method` is not `ping`, `prove` or `apply` |
 | `library-file`, `library-parse`, `tactic-parse` | the library can't be read or parsed; the tactic can't be parsed |
 | `unknown-theorem`, `no-proof` | the label is not in the database; no `tactic` and no proof line in the library |
-| `panic` | a panic inside the request, caught: the process keeps serving |
+| `export` | a finished proof can't be written out (a citation lacks the substitution of one of its variables) |
+| `panic` | a panic inside the request (a bug), caught by the server: the process keeps serving |
 | the name of a tactics error, in kebab-case | the tactics failed: `no-match-found`, `depth-limit-exceeded`, `distinct-variable`, `cited-after-goal`, `unresolved-metavariables`... (`message` is the error as rumm prints it) |
 
 Any failure is `"ok": false` with `proof: null`, and the process keeps serving.
@@ -122,6 +123,7 @@ before the goal. rumm checks the state it is given: a step which doesn't follow 
  "removed": [],              // the goal, when a hypothesis alone closed it (see below)
  "state": {...},             // the new state; on an error, the state of the request as it was sent
  "open": [{"label": "s1", "expr": "|- ( ph -> &W1 )", "deciders": null | ["names"]}, ...],
+ "unbound": ["&W1"],         // the work variables left in the state, by name
  "proved": false,            // no open goal and no work variable left
  "error": null | {"kind": "...", "message": "..."},
  "warnings": [...]}
@@ -148,11 +150,13 @@ before the goal. rumm checks the state it is given: a step which doesn't follow 
   patterns should avoid the names the state uses.
 - **`$d`.** The returned `dv` is the request's `dv` plus the pairs the steps need. A database theorem
   must declare them (`distinct-variable` otherwise); for `theorem: null` they are exported to be declared.
-  Pairs holding a work variable are checked when it is bound.
+  A pair holding a work variable is checked when the variable is bound: the `apply` whose subproof
+  makes the binding fails `distinct-variable` if the pair no longer holds, so `try` can move on.
 - A goal which a hypothesis alone closes (`!` is the whole tactic) is not a step: it is removed, and the
   steps which cited it cite the hypothesis (`removed`, `updated`). `goal-is-a-hypothesis` if nothing cites it.
-- When no open goal is left and a work variable still is, the request fails `unresolved-metavariables`
-  (the state would be stuck). `proved: true` means the state is a complete proof.
+- Work variables left in the state are listed in `unbound`, whether or not open goals are left: a state
+  with no open goal and a work variable left is an ordinary result, with `proved: false` (the caller binds
+  it). `proved: true` means the state is a complete proof.
 
 Error kinds beyond the ones above: `unknown-goal`, `goal-not-open`, `invalid-state`, `invalid-expression`,
 `unknown-ref`, `step-mismatch` (the tactic's result is not the goal: a bug in a library tactic), `goal-is-a-hypothesis`, `metavariables`,

@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use crate::lang::Display;
+use crate::lang::{Conversions, Instance, Term};
 use crate::tactics::{TacticsResult, TacticsError};
 
 use colored::*;
@@ -429,6 +430,26 @@ impl Db {
             .parse_formula(&mut symbols.into_iter(), &grammar.typecodes(), convert_to_provable, nset)
     }
 
+    /// `term` as a term of the typecode of the `$f` `label`: as it is, or wrapped in the syntax
+    /// conversion between the two typecodes (`cv` from `setvar` to `class`).
+    pub fn ensure_term_type(&self, term: Term, label: Label, conversions: &Conversions) -> TacticsResult<Term> {
+        let target_tc = self.statement_typecode(label);
+        let source_tc = conversions.typecode(&term);
+        if target_tc == source_tc {
+            return Ok(term);
+        }
+        match conversions.lookup(source_tc, target_tc) {
+            Some(conversion) => Ok(Term::Node(conversion, vec![term])),
+            None => Err(TacticsError::WrongTypecode(source_tc, target_tc, label)),
+        }
+    }
+
+    /// The name of a typecode (`wff`).
+    pub fn typecode_atom_name(&self, typecode: TypeCode) -> String {
+        let database = self.intern.borrow();
+        as_str(database.name_result().atom_name(typecode)).to_string()
+    }
+
     pub fn ensure_type(&self, fmla: Formula, label: Label) -> TacticsResult<Formula> {
         let database = self.intern.borrow();
         let target_tc = database.label_typecode(label);
@@ -516,17 +537,18 @@ impl Db {
         substitutions: &Substitutions,
         stack_buffer: &mut Vec<u8>,
         arr: &mut ProofTreeArray,
-    ) -> Option<usize> {
+    ) -> std::result::Result<usize, String> {
         let database = self.intern.borrow();
         let token = database.name_result().atom_name(label);
-        let address = database.name_result().lookup_label(token)?.address;
+        let unknown = || format!("unknown statement {}", as_str(token));
+        let address = database.name_result().lookup_label(token).ok_or_else(unknown)?.address;
         let range = formula.as_ref(&database).append_to_stack_buffer(stack_buffer);
-        let frame = database.get_frame(label)?;
+        let frame = database.get_frame(label).ok_or_else(unknown)?;
         let mut hyps = vec![];
         for label in frame.floating() {
-            let formula = &substitutions.get(label).unwrap_or_else(|| {
-                panic!("While building proof using {}: No substitution for {}", as_str(token), as_str(database.name_result().atom_name(label)));
-            });
+            let formula = &substitutions.get(label).ok_or_else(|| {
+                format!("While building proof using {}: No substitution for {}", as_str(token), as_str(database.name_result().atom_name(label)))
+            })?;
             let proof_tree_index = formula.as_ref(&database).build_syntax_proof::<usize, Vec<usize>>(
                 stack_buffer,
                 arr,
@@ -534,7 +556,7 @@ impl Db {
             hyps.push(proof_tree_index);
         }
         hyps.extend(mand_hyps);
-        Some(arr.build(address, hyps, stack_buffer, range))
+        Ok(arr.build(address, hyps, stack_buffer, range))
     }
 
     /// The name of the variable of a `$f` hypothesis label.
@@ -606,6 +628,90 @@ impl Db {
             let (Some(li), Some(lj)) = (cited_vars.get(&i), cited_vars.get(&j)) else { continue };
             let (Some(ei), Some(ej)) = (subst.get(*li), subst.get(*lj)) else { continue };
             let (vars_i, vars_j) = (variables_of(ei), variables_of(ej));
+            for &a in &vars_i {
+                for &b in &vars_j {
+                    let (na, nb) = (name(a), name(b));
+                    if a == b {
+                        return Err(TacticsError::DistinctVariable(format!(
+                            "{} requires {} and {} to be disjoint, but both contain {}",
+                            cited_name, name(*li), name(*lj), na
+                        )));
+                    }
+                    if na.starts_with('&') || nb.starts_with('&') {
+                        continue;
+                    }
+                    if let Some(goal_frame) = &goal_frame {
+                        let declared = match (goal_vars.get(&na), goal_vars.get(&nb)) {
+                            (Some(&ia), Some(&ib)) => goal_frame.optional_dv[ia].has_bit(ib),
+                            _ => false,
+                        };
+                        if !declared {
+                            return Err(TacticsError::DistinctVariable(format!(
+                                "{} requires {} and {} to be disjoint, but the theorem doesn't declare $d {} {}",
+                                cited_name, name(*li), name(*lj), na, nb
+                            )));
+                        }
+                    }
+                    needed.insert(if na <= nb { (na, nb) } else { (nb, na) });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the `$d` constraints of the statement `cited` for a citation instantiating it
+    /// with `instance` (its terms with the bindings known so far resolved), as `check_distinct`
+    /// does for formulas.
+    ///
+    /// For each mandatory `$d x y` of `cited`, the terms substituted for `x` and `y` may not
+    /// share a variable (nor a work variable), and every pair made of one variable of each must
+    /// be declared disjoint in the frame of `theorem` (any pair when `theorem` is `None`, a new
+    /// theorem). A pair involving a work variable can't be decided yet, and is skipped: the
+    /// check is run again on the finished proof. So are `$d` whose variables are not bound.
+    ///
+    /// The goal variable pairs which the citation relies on are added to `needed`, by name.
+    pub fn check_distinct_terms(
+        &self,
+        theorem: Option<Label>,
+        cited: Label,
+        instance: &Instance,
+        needed: &mut BTreeSet<(String, String)>,
+    ) -> TacticsResult<()> {
+        let database = self.intern.borrow();
+        let cited_frame = match database.get_frame(cited) {
+            Some(frame) if !frame.mandatory_dv.is_empty() => frame,
+            _ => return Ok(()),
+        };
+        let cited_vars: HashMap<usize, Label> = Self::frame_variables(&cited_frame)
+            .into_iter()
+            .map(|(label, index)| (index, label))
+            .collect();
+        let goal_frame = theorem.and_then(|t| database.get_frame(t));
+        let goal_vars: HashMap<String, usize> = goal_frame
+            .as_ref()
+            .map(|f| {
+                f.var_list.iter().enumerate()
+                    .map(|(index, atom)| (as_str(database.name_result().atom_name(*atom)).to_string(), index))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = |label: Label| Self::variable_name(&database, label).unwrap_or_default();
+        let cited_name = as_str(database.name_result().atom_name(cited)).to_string();
+        for &(i, j) in cited_frame.mandatory_dv.iter() {
+            let (Some(li), Some(lj)) = (cited_vars.get(&i), cited_vars.get(&j)) else { continue };
+            let (Some(ti), Some(tj)) = (instance.get(li), instance.get(lj)) else { continue };
+            let (mut works_i, mut works_j) = (vec![], vec![]);
+            ti.work_variables(&mut works_i);
+            tj.work_variables(&mut works_j);
+            if let Some((shared, _)) = works_i.iter().find(|(a, _)| works_j.iter().any(|(b, _)| a == b)) {
+                return Err(TacticsError::DistinctVariable(format!(
+                    "{} requires {} and {} to be disjoint, but both contain the same work variable ({})",
+                    cited_name, name(*li), name(*lj), shared
+                )));
+            }
+            let (mut vars_i, mut vars_j) = (vec![], vec![]);
+            ti.variables(&mut vars_i);
+            tj.variables(&mut vars_j);
             for &a in &vars_i {
                 for &b in &vars_j {
                     let (na, nb) = (name(a), name(b));

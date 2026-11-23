@@ -3,17 +3,13 @@ use crate::tactics::Tactics;
 use crate::tactics::TacticsError;
 use crate::tactics::TacticsResult;
 use crate::lang::ProofStep;
-use crate::lang::{instantiate, Conversions, Db, Subst, Term};
-use crate::lang::DisplayPair;
-use crate::lang::Hypotheses;
+use crate::lang::{instantiate, named_work_id, work_name, Conversions, Db, Subst, Term, VarMap, FRESH_BASE};
 use crate::lang::TacticsDefinition;
 use crate::lang::TacticsDict;
 use core::fmt::{Debug, Formatter};
-use metamath_rs::formula::Substitutions;
 use metamath_rs::Formula;
 use metamath_rs::formula::TypeCode;
 use metamath_rs::Label;
-use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -24,15 +20,70 @@ pub type TraceSink = Arc<dyn Fn(&str)>;
 /// The default limit on the nesting depth of tactics, see `Context::max_depth`.
 pub const DEFAULT_MAX_DEPTH: usize = 100;
 
-/// Which declared metavariable (`&W7`) each work variable of the run stands for, and the
-/// highest index of each letter handed out. Built at the edge (`Context::new`,
-/// `Context::set_stepwise`) for the metavariables of the input; a work variable with no name
-/// gets the next index of its letter (declared as needed) when it is turned into a formula.
+/// The hypotheses a proof may cite, by label, as terms.
+pub type TermHypotheses = Vec<(Label, Term)>;
+
+/// How the work variables of a result are named when it is written out (the edge of a run).
+/// A work variable read from a script or a state keeps its name (`&W7`); one the run created is
+/// given the next index of its letter after `highest` (the highest index in use), in the order
+/// it is asked for. This is the only naming: the tactics themselves never name a work variable.
 #[derive(Clone, Debug, Default)]
-pub struct WorkNames {
-    by_id: HashMap<u32, (TypeCode, Label)>,
-    by_label: HashMap<Label, u32>,
+pub struct Naming {
     highest: BTreeMap<char, usize>,
+    assigned: HashMap<u32, (char, usize)>,
+}
+
+impl Naming {
+    /// A naming whose fresh names come after `highest`, by letter.
+    pub fn new(highest: BTreeMap<char, usize>) -> Self {
+        Naming { highest, assigned: HashMap::new() }
+    }
+
+    /// The letter and index of the work variable `id`, of typecode `typecode`.
+    pub fn name(&mut self, db: &Db, id: u32, typecode: TypeCode) -> TacticsResult<(char, usize)> {
+        if let Some(name) = work_name(id) {
+            return Ok(name);
+        }
+        if let Some(name) = self.assigned.get(&id) {
+            return Ok(*name);
+        }
+        let typecode_name = db.typecode_atom_name(typecode);
+        let letter = db.metavariable_letter(&typecode_name).ok_or_else(|| {
+            TacticsError::MetavariableUnavailable(format!("no work variable letter for typecode {}", typecode_name))
+        })?;
+        let next = self.highest.entry(letter).or_insert(0);
+        *next += 1;
+        let name = (letter, *next);
+        self.assigned.insert(id, name);
+        Ok(name)
+    }
+
+    /// The text of the work variable `id` (`&W7`).
+    pub fn text(&mut self, db: &Db, id: u32, typecode: TypeCode) -> TacticsResult<String> {
+        let (letter, index) = self.name(db, id, typecode)?;
+        Ok(format!("&{}{}", letter, index))
+    }
+
+    /// Names the fresh work variables of `term`, left to right.
+    pub fn visit(&mut self, db: &Db, term: &Term) -> TacticsResult<()> {
+        let mut found = Vec::new();
+        term.work_variables(&mut found);
+        for (id, typecode) in found {
+            self.name(db, id, typecode)?;
+        }
+        Ok(())
+    }
+
+    /// The id the work variable `id` has once named (itself, for a named one).
+    pub fn named_id(&mut self, db: &Db, id: u32, typecode: TypeCode) -> TacticsResult<u32> {
+        let (letter, index) = self.name(db, id, typecode)?;
+        named_work_id(letter, index).ok_or_else(|| TacticsError::MetavariableUnavailable(format!("&{}{}", letter, index)))
+    }
+
+    /// The highest index of each letter named so far.
+    pub fn highest(&self) -> &BTreeMap<char, usize> {
+        &self.highest
+    }
 }
 
 #[derive(Clone)]
@@ -40,8 +91,6 @@ pub struct Context {
     pub(crate) db: Db,
     /// The goal, a term holding work variables.
     goal: Term,
-    /// The goal as a formula, built when asked for (or given by the caller).
-    goal_formula: OnceCell<Formula>,
     /// The bindings of the work variables, threaded through the tactics: a tactic returns
     /// the one it extended along with its proof step.
     subst: Subst,
@@ -49,25 +98,24 @@ pub struct Context {
     /// The theorem being proved, which gives the database position and the `$d` of the goal.
     /// `None` for a goal which is not a database theorem.
     theorem: Option<Label>,
-    hypotheses: Hypotheses,
+    hypotheses: Rc<TermHypotheses>,
     subgoals: Vec<(Term, ProofStep)>,
     tactics_definitions: TacticsDict,
-    variables: Substitutions,
+    /// What the matches in scope bound: substituted in the formulas of the script.
+    variables: VarMap,
     label_variables: HashMap<String, Label>,
     tactics_variables: HashMap<String, Arc<dyn Tactics>>,
-    formula_variables: HashMap<String, Formula>,
-    subst_variables: HashMap<String, Substitutions>,
+    formula_variables: HashMap<String, Term>,
+    subst_variables: HashMap<String, VarMap>,
     depth: usize,
     max_depth: usize,
     trace: Option<TraceSink>,
-    /// Whether the tactics run for a proof state (`apply` request): `?` leaves an open goal
-    /// and applications bind work variables. See `Context::stepwise`.
+    /// Whether the tactics run for a proof state (`apply` request): `?` leaves an open goal.
+    /// See `Context::stepwise`.
     stepwise: bool,
     /// Whether statements after the goal's theorem may be cited (`--cite-later`): the goal is
     /// then treated as if it were appended at the end of the database.
     cite_later: bool,
-    /// The names of the work variables, shared by every context of the run.
-    fresh: Rc<RefCell<WorkNames>>,
 }
 
 impl Debug for Context {
@@ -79,27 +127,24 @@ impl Debug for Context {
 impl<'a> Context {
     pub fn new(
         db: Db,
-        goal: Formula,
+        goal: Term,
         theorem: Option<Label>,
-        hypotheses: Hypotheses,
+        hypotheses: TermHypotheses,
         tactics_definitions: TacticsDict,
         max_depth: usize,
         trace: Option<TraceSink>,
     ) -> Self {
-        let subgoals = vec![];
         let conversions = Rc::new(Conversions::new(&db.database()));
-        let (names, subst) = Self::declared_work_variables(&db, None);
-        let mut context = Context {
-            goal: Term::Const(Label::default()),
-            goal_formula: OnceCell::new(),
-            subst,
+        Context {
+            goal,
+            subst: Subst::starting_at(FRESH_BASE),
             conversions,
             db,
             theorem,
-            hypotheses,
-            subgoals,
+            hypotheses: Rc::new(hypotheses),
+            subgoals: vec![],
             tactics_definitions,
-            variables: Substitutions::default(),
+            variables: VarMap::default(),
             label_variables: HashMap::default(),
             tactics_variables: HashMap::default(),
             formula_variables: HashMap::default(),
@@ -109,37 +154,7 @@ impl<'a> Context {
             trace,
             stepwise: false,
             cite_later: false,
-            fresh: Rc::new(RefCell::new(names)),
-        };
-        context.set_goal_formula(goal);
-        context
-    }
-
-    /// The work variables of the declared metavariables (those up to `highest` per letter, or
-    /// all of them), numbered from the first id of an empty `Subst`, and that `Subst`.
-    fn declared_work_variables(db: &Db, highest: Option<&BTreeMap<char, usize>>) -> (WorkNames, Subst) {
-        let mut names = WorkNames::default();
-        let mut subst = Subst::default();
-        for (letter, _) in db.metavariable_letters() {
-            let limit = highest.map(|h| h.get(&letter).copied().unwrap_or(0));
-            let mut index = 0;
-            loop {
-                if limit.map_or(false, |l| index >= l) {
-                    break;
-                }
-                let Some(formula) = db.metavariable(letter, index + 1) else { break };
-                index += 1;
-                let Some(label) = formula.get_by_path(&[]) else { break };
-                let (work, next) = subst.fresh(formula.get_typecode());
-                subst = next;
-                if let Term::Work { id, typecode } = work {
-                    names.by_id.insert(id, (typecode, label));
-                    names.by_label.insert(label, id);
-                }
-            }
-            names.highest.insert(letter, highest.and_then(|h| h.get(&letter).copied()).unwrap_or(index));
         }
-        (names, subst)
     }
 
     /// Fails with `DepthLimitExceeded` once tactics are nested deeper than the limit.
@@ -168,16 +183,23 @@ impl<'a> Context {
 
     pub fn enter(&self, message: impl std::fmt::Display) {
         if self.tracing() {
-            match self.goal_formula() {
-                Ok(goal) => self.message(format_args!("Proving {}", DisplayPair(&goal, &self.db))),
-                Err(_) => self.message(format_args!("Proving {:?}", self.goal)),
-            }
+            self.message(format_args!("Proving {}", self.show(&self.instantiate(&self.goal))));
             self.message(format_args!(">> {message}"));
         }
     }
 
     pub fn exit(&self, message: impl std::fmt::Display) {
         self.message(format_args!("<< {message}"));
+    }
+
+    /// The text of a term with its typecode, for the trace: a work variable the run created is
+    /// `&?<n>`.
+    pub fn show(&self, term: &Term) -> String {
+        let body = self.db.term_text(term, &mut |id, _| match work_name(id) {
+            Some((letter, index)) => format!("&{}{}", letter, index),
+            None => format!("&?{}", id - FRESH_BASE + 1),
+        });
+        format!("{} {}", self.db.typecode_atom_name(self.conversions.typecode(term)), body)
     }
 
     pub fn get_tactics_definition(&self, name: String) -> Option<&TacticsDefinition> {
@@ -195,7 +217,6 @@ impl<'a> Context {
     pub fn with_goal(&self, goal: Term) -> Self {
         let mut context = self.deeper();
         context.goal = goal;
-        context.goal_formula = OnceCell::new();
         context
     }
 
@@ -206,35 +227,25 @@ impl<'a> Context {
         context
     }
 
-    /// A context for proving `goal` given as a formula (with no work variable bound since).
-    pub fn with_goal_formula(&self, goal: Formula) -> Self {
-        let mut context = self.deeper();
-        context.set_goal_formula(goal);
-        context
-    }
-
-    fn set_goal_formula(&mut self, goal: Formula) {
-        self.goal = self.term_of(&goal);
-        self.goal_formula = OnceCell::from(goal);
-    }
-
     /// The same context under the bindings `subst`.
     pub fn with_subst(&self, subst: Subst) -> Self {
         let mut context = self.clone();
         context.subst = subst;
-        context.goal_formula = OnceCell::new();
         context
     }
 
-    pub fn with_variables(&self, v: &Substitutions) -> Self {
+    /// A context one level deeper, with the bindings of `v` in scope too.
+    pub fn with_variables(&self, v: &VarMap) -> Self {
         let mut context = self.deeper();
-        context.variables.extend(v);
+        for (var, term) in v {
+            context.variables.insert(*var, term.clone());
+        }
         context
     }
 
     pub fn without_variables(&self) -> Self {
         let mut context = self.deeper();
-        context.variables = Substitutions::default();
+        context.variables = VarMap::default();
         context
     }
 
@@ -247,10 +258,10 @@ impl<'a> Context {
     pub fn add_tactics_variable(&mut self, id: String, tactics: Arc<dyn Tactics>) {
         self.tactics_variables.insert(id, tactics);
     }
-    pub fn add_formula_variable(&mut self, id: String, formula: Formula) {
+    pub fn add_formula_variable(&mut self, id: String, formula: Term) {
         self.formula_variables.insert(id, formula);
     }
-    pub fn add_substitution_variable(&mut self, id: String, subst: Substitutions) {
+    pub fn add_substitution_variable(&mut self, id: String, subst: VarMap) {
         self.subst_variables.insert(id, subst);
     }
 
@@ -260,30 +271,16 @@ impl<'a> Context {
     pub fn get_tactics_variable(&self, id: String) -> Option<Arc<dyn Tactics>> {
         self.tactics_variables.get(&id).map(|t| t.clone())
     }
-    pub fn get_formula_variable(&self, id: String) -> Option<Formula> {
+    pub fn get_formula_variable(&self, id: String) -> Option<Term> {
         self.formula_variables.get(&id).map(|f| f.clone())
     }
-    pub fn get_substitution_variable(&self, id: String) -> Option<&Substitutions> {
+    pub fn get_substitution_variable(&self, id: String) -> Option<&VarMap> {
         self.subst_variables.get(&id)
     }
 
-    pub fn get_variable_label(&self, f: Formula) -> Option<Label> {
-        f.get_by_path(&[])
-    }
-
-    /// Makes this the context of a stepwise run: `?` leaves an open goal, applications bind
-    /// the work variables of the goal, and fresh work variables are named after `highest`
-    /// (the highest index in use, by letter): the work variables are those of the metavariables
-    /// up to there.
-    pub fn set_stepwise(&mut self, highest: BTreeMap<char, usize>) {
+    /// Makes this the context of a stepwise run: `?` leaves an open goal.
+    pub fn set_stepwise(&mut self) {
         self.stepwise = true;
-        let goal = self.goal_formula();
-        let (names, subst) = Self::declared_work_variables(&self.db, Some(&highest));
-        self.fresh = Rc::new(RefCell::new(names));
-        self.subst = subst;
-        if let Ok(goal) = goal {
-            self.set_goal_formula(goal);
-        }
     }
 
     pub fn stepwise(&self) -> bool {
@@ -301,80 +298,19 @@ impl<'a> Context {
 
     /// The term of a formula, with the variables of the theorem as constants.
     pub fn term_of(&self, formula: &Formula) -> Term {
-        self.db.term_of(formula, false, &|label| self.work_of(label))
+        self.db.term_of(formula, false, &|label| self.db.work_of_label(label))
     }
 
     /// The term of a cited statement's formula: its variables are `Term::Model`s.
     pub fn model_term_of(&self, formula: &Formula) -> Term {
-        self.db.term_of(formula, true, &|label| self.work_of(label))
+        self.db.term_of(formula, true, &|label| self.db.work_of_label(label))
     }
 
-    /// The work variable a declared metavariable stands for.
-    fn work_of(&self, label: Label) -> Option<Term> {
-        let names = self.fresh.borrow();
-        let id = *names.by_label.get(&label)?;
-        let (typecode, _) = names.by_id.get(&id)?;
-        Some(Term::Work { id, typecode: *typecode })
-    }
-
-    /// The metavariable of a work variable: the one it was read from or named before, else the
-    /// next index of its letter, declared if needed.
-    fn name_of(&self, id: u32, typecode: TypeCode) -> TacticsResult<Label> {
-        if let Some((known, label)) = self.fresh.borrow().by_id.get(&id) {
-            if *known == typecode {
-                return Ok(*label);
-            }
-        }
-        let typecode_name = {
-            let database = self.db.database();
-            metamath_rs::as_str(database.name_result().atom_name(typecode)).to_string()
-        };
-        let letter = self.db.metavariable_letter(&typecode_name).ok_or_else(|| {
-            TacticsError::MetavariableUnavailable(format!("no work variable letter for typecode {}", typecode_name))
-        })?;
-        let index = {
-            let mut names = self.fresh.borrow_mut();
-            let next = names.highest.entry(letter).or_insert(0);
-            *next += 1;
-            *next
-        };
-        let mut db = self.db.clone();
-        db.ensure_metavariables(&BTreeMap::from([(letter, index)]))
-            .map_err(|e| TacticsError::MetavariableUnavailable(format!("{}", e)))?;
-        let label = self
-            .db
-            .metavariable(letter, index)
-            .and_then(|f| f.get_by_path(&[]))
-            .ok_or_else(|| TacticsError::MetavariableUnavailable(format!("&{}{} is not declared", letter, index)))?;
-        let mut names = self.fresh.borrow_mut();
-        if let Some((_, old)) = names.by_id.insert(id, (typecode, label)) {
-            names.by_label.remove(&old);
-        }
-        names.by_label.insert(label, id);
-        Ok(label)
-    }
-
-    /// The formula of a term (as it is: see `instantiate`), its work variables written as
-    /// their metavariables (named here, left to right, when they have no name yet).
-    pub fn formula_of(&self, term: &Term) -> TacticsResult<Formula> {
-        let named = term.replace_work(&mut |id, typecode| Ok(Term::Const(self.name_of(id, typecode)?)))?;
-        self.db.formula_of(&named)
-    }
-
-    /// What each named work variable bound in this context stands for, as formulas keyed by
-    /// its metavariable: the bindings of `subst` in the terms of the edge.
-    pub fn bindings(&self) -> TacticsResult<Substitutions> {
-        let mut named: Vec<(u32, TypeCode, Label)> =
-            self.fresh.borrow().by_id.iter().map(|(id, (typecode, label))| (*id, *typecode, *label)).collect();
-        named.sort_by_key(|(id, _, _)| *id);
-        let mut bindings = Substitutions::new();
-        for (id, typecode, label) in named {
-            if self.subst.lookup(id).is_some() {
-                let value = self.instantiate(&Term::Work { id, typecode });
-                bindings.insert(label, self.formula_of(&value)?);
-            }
-        }
-        Ok(bindings)
+    /// The statement and the essential hypotheses of `label`, as terms whose variables are
+    /// `Term::Model`s (bindable).
+    pub fn statement_terms(&self, label: Label) -> Option<(Term, Vec<(Label, Term)>)> {
+        let (conclusion, hyps) = self.db.get_theorem_formulas(label)?;
+        Some((self.model_term_of(&conclusion), hyps.iter().map(|(l, f)| (*l, self.model_term_of(f))).collect()))
     }
 
     /// `term` with the bindings of this context resolved.
@@ -382,23 +318,9 @@ impl<'a> Context {
         instantiate(term, &self.subst)
     }
 
-    /// The goal, with the bindings of this context resolved, as a formula.
-    pub fn goal_formula(&self) -> TacticsResult<Formula> {
-        if let Some(formula) = self.goal_formula.get() {
-            return Ok(formula.clone());
-        }
-        let formula = self.formula_of(&self.instantiate(&self.goal))?;
-        let _ = self.goal_formula.set(formula.clone());
-        Ok(formula)
-    }
-
-    /// The numbering of fresh work variables, to restore when a branch which used some fails.
-    pub fn fresh_mark(&self) -> WorkNames {
-        self.fresh.borrow().clone()
-    }
-
-    pub fn fresh_reset(&self, mark: WorkNames) {
-        *self.fresh.borrow_mut() = mark;
+    /// The goal, with the bindings of this context resolved.
+    pub fn goal_term(&self) -> Term {
+        self.instantiate(&self.goal)
     }
 
     pub fn theorem(&self) -> Option<Label> {
@@ -411,16 +333,12 @@ impl<'a> Context {
     pub fn subgoals(&self) -> &Vec<(Term, ProofStep)> {
         &self.subgoals
     }
-    pub fn variables(&self) -> &Substitutions {
+    pub fn variables(&self) -> &VarMap {
         &self.variables
     }
-    pub fn hypotheses(&self) -> &Hypotheses {
+    pub fn hypotheses(&self) -> &TermHypotheses {
         &self.hypotheses
     }
-    pub fn get_theorem_formulas(&self, label: Label) -> Option<(Formula, Hypotheses)> {
-        self.db.get_theorem_formulas(label)
-    }
-    /// The statements which may be cited in the proof being built (those before the theorem).
     /// Lets this context (and those made from it) cite statements after the goal's theorem.
     pub fn set_cite_later(&mut self, cite_later: bool) {
         self.cite_later = cite_later;
@@ -431,10 +349,8 @@ impl<'a> Context {
         if self.cite_later { None } else { self.theorem }
     }
 
-    pub fn statements(&self, filter: impl Fn(bool, &[u8]) -> bool) -> impl Iterator<Item = (Label, Formula, Hypotheses)> + '_ {
+    /// The statements which may be cited in the proof being built (those before the theorem).
+    pub fn statements(&self, filter: impl Fn(bool, &[u8]) -> bool) -> impl Iterator<Item = (Label, Formula, crate::lang::Hypotheses)> + '_ {
         self.db.statements(self.order_bound(), filter)
     }
-//    pub fn debug_formula(&self, f: &Formula) -> String {
-//        self.db.debug_formula(f)
-//    }
 }
