@@ -72,6 +72,16 @@ impl Engine {
         Ok(Engine { db, loads: 1, max_depth: DEFAULT_MAX_DEPTH })
     }
 
+    /// How many times the database was parsed (once: nothing is declared in it afterwards).
+    pub fn parses(&self) -> usize {
+        self.db.parses()
+    }
+
+    /// How many symbols and labels the database has (nothing is added to it by a run).
+    pub fn database_sizes(&self) -> (usize, usize) {
+        self.db.sizes()
+    }
+
     /// How many times this engine loaded a database.
     pub fn loads(&self) -> usize {
         self.loads

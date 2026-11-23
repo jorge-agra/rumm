@@ -111,7 +111,9 @@ any statement and whose `$d` are the pairs the steps need. A step is:
 
 `expr` is the whole statement with its typecode. **Work variables** are `&W1` (wff), `&C1` (class),
 `&S1` (setvar) (the letter comes from the typecode, as MMX's work variable tags do); a shared work
-variable is the same name in every step. Steps come in any order the caller likes; rumm puts new steps
+variable is the same name in every step. A request may give its own letter table,
+`"work_var_types": {"W": "wff", "X": "class"}` (MMX's `workVarTypes()`); without it, the table is
+derived from the database. Work variables are never declared in the database. Steps come in any order the caller likes; rumm puts new steps
 before the goal. rumm checks the state it is given: a step which doesn't follow from its `ref` and
 `hyps`, a `ref` which is not in the database (**local theorems are not supported**), a
 `$d` the theorem doesn't declare, are errors naming the step.
@@ -144,10 +146,10 @@ before the goal. rumm checks the state it is given: a step which doesn't follow 
   never reaches leaves nothing. In `prove` it stays unbound and fails where used. Too many arguments is an
   error in both.
 - **Work variables.** What a cited statement leaves undetermined becomes a fresh work variable (the lowest
-  index above every `&W<n>` of the state, the tactic and the library; the database declares them on demand).
+  index above every `&W<n>` of the state, the tactic and the library).
   `apply` and `!` bind the work variables of the goal; the bindings are applied to every step of the new
-  state, and so `( ph -> &W1 )` and `( &W1 -> ch )` stay in step. A tactic written with `&W1` in its own
-  patterns should avoid the names the state uses.
+  state, and so `( ph -> &W1 )` and `( &W1 -> ch )` stay in step. A name in a `match` or `find`
+  pattern is a pattern variable, bound for its arm only: a library's `&W1` there is not the state's.
 - **`$d`.** The returned `dv` is the request's `dv` plus the pairs the steps need. A database theorem
   must declare them (`distinct-variable` otherwise); for `theorem: null` they are exported to be declared.
   A pair holding a work variable is checked when the variable is bound: the `apply` whose subproof

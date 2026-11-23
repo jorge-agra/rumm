@@ -419,3 +419,15 @@ fn a_metavariable_never_reaches_a_complete_proof() {
     // The `df-mod` justify shape: a metavariable given for a variable stays in the proof.
     assert_eq!(results[2], "Failure: UnresolvedMetavariables(\"&C2\")", "{:?}", results);
 }
+
+/// A database declaring a symbol reserved for work variables is refused at load: one error
+/// naming it, no knife redeclaration diagnostic, no proof run (0601f).
+#[test]
+fn a_database_declaring_a_reserved_symbol_runs_no_proof() {
+    let output = rumm(&fixtures(), &["declares_amp.rmm"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}{}", out, err);
+    let all = format!("{}{}", out, err);
+    assert!(all.contains("\"&W1\""), "{}", all);
+    assert!(!all.contains("Redeclared") && !all.contains("Proof for"), "{}", all);
+}

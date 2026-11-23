@@ -144,3 +144,80 @@ fn a_recursive_use_has_its_own_pattern_variables_at_each_depth() {
     ok(&r);
     assert_eq!(r["proved"], json!(true), "{}", r);
 }
+
+/// A run adds nothing to the database, and creates as many work variables as it needs with no
+/// reparse: twelve fresh wff work variables here, named after the state's `&W8` (0601f).
+#[test]
+fn work_variables_are_never_declared_in_the_database() {
+    let mut session = Session::on("step.mm");
+    let sizes = session.engine.database_sizes();
+    let state = json!({ "theorem": null, "dv": [], "steps": [
+        step("s0", "|- ( &W8 -> &W8 )", None, &[]),
+        step("qed", "|- ( ph -> ch )", None, &[]),
+    ] });
+    let r = session.apply(&state, "qed", "{ apply ~syl { apply ~syl { apply ~syl { apply ~syl ? ? } ? } ? } ? }");
+    ok(&r);
+    let open = exprs(&r["open"]);
+    assert_eq!(open.len(), 6, "{}", r);
+    assert!(open.iter().any(|e| e.contains("&W12")), "{}", r);
+    assert_eq!(open[0], "|- ( &W8 -> &W8 )", "{}", r);
+    // A script run (the `prove` request) adds nothing either.
+    let request = json!({ "id": 2, "method": "prove", "library_text": "", "theorem": "sylex", "tactic": "{ apply ~syl ! ! with ~wps $ ps $ }" });
+    let proved: Value = serde_json::from_str(&handle_line(&mut session.engine, &request.to_string(), None)).unwrap();
+    assert_eq!(proved["ok"], json!(true), "{}", proved);
+    assert_eq!(session.engine.database_sizes(), sizes);
+    assert_eq!(session.engine.parses(), 1);
+}
+
+/// The caller may give the letter table: `&X1` is a class work variable, and is written back
+/// as `&X1`. Without it, the letters are the database's (`&C1` is a class on `meta.mm`).
+#[test]
+fn a_request_may_give_the_letter_table() {
+    let mut session = Session::on("meta.mm");
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- &X1 = &X1", None, &[])] });
+    let request = json!({ "id": 1, "method": "apply", "library_text": "", "state": state, "goal": "qed",
+                          "tactic": "{ apply ~eqid }", "work_var_types": { "W": "wff", "X": "class" } });
+    let r: Value = serde_json::from_str(&handle_line(&mut session.engine, &request.to_string(), None)).unwrap();
+    ok(&r);
+    assert_eq!(r["unbound"], json!(["&X1"]), "{}", r);
+    assert_eq!(step_of(&r["state"], "qed")["ref"], json!("eqid"), "{}", r);
+    // Without the table, `X` is no letter of meta.mm, and `&C1` is a class.
+    let r = session.apply(&state, "qed", "{ apply ~eqid }");
+    assert_eq!(r["error"]["kind"], json!("invalid-expression"), "{}", r);
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- &C1 = &C1", None, &[])] });
+    let r = session.apply(&state, "qed", "{ apply ~eqid }");
+    ok(&r);
+    assert_eq!(r["unbound"], json!(["&C1"]), "{}", r);
+}
+
+/// The labels `rumm.mv.*`, which rumm used to reserve, load and prove like any other.
+#[test]
+fn a_database_using_the_former_metavariable_labels_proves() {
+    let mut session = Session::on("reserved.mm");
+    let state = json!({ "theorem": "idw", "dv": [], "steps": [step("qed", "|- ( ps -> ps )", None, &[])] });
+    let r = session.apply(&state, "qed", "{ match goal $ ( &W1 -> &W1 ) $ { apply ~rumm.mv.ax with ~rumm.mv.W1 $ &W1 $ } }");
+    ok(&r);
+    assert_eq!(r["proved"], json!(true), "{}", r);
+}
+
+/// On set.mm (gated on `RUMM_SETMM`): `&W1` is a wff and `&C1` a class with no table, and a
+/// run adds nothing to the database.
+#[test]
+fn letters_and_sizes_on_setmm() {
+    let Ok(setmm) = std::env::var("RUMM_SETMM") else {
+        println!("skipped: RUMM_SETMM not set");
+        return;
+    };
+    let mut session = Session { engine: Engine::load(&setmm).unwrap() };
+    let sizes = session.engine.database_sizes();
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- &C1 = &C1", None, &[])] });
+    let r = session.apply(&state, "qed", "{ apply ~eqid }");
+    ok(&r);
+    assert_eq!(r["unbound"], json!(["&C1"]), "{}", r);
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- ( &W1 -> &W1 )", None, &[])] });
+    let r = session.apply(&state, "qed", "{ apply ~id }");
+    ok(&r);
+    assert_eq!(r["unbound"], json!(["&W1"]), "{}", r);
+    assert_eq!(session.engine.database_sizes(), sizes);
+    assert_eq!(session.engine.parses(), 1);
+}
