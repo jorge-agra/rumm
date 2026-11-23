@@ -112,6 +112,11 @@ impl Engine {
     /// Reads a library: its tactics definitions and proof lines (its `load` is ignored, with a
     /// warning).
     pub(crate) fn load_script(&self, library: &Library, warnings: &mut Vec<String>) -> std::result::Result<Script, Failure> {
+        self.load_script_on(&self.db, library, warnings)
+    }
+
+    /// Reads a library over `db` (the engine's database, maybe with another letter table).
+    pub(crate) fn load_script_on(&self, db: &Db, library: &Library, warnings: &mut Vec<String>) -> std::result::Result<Script, Failure> {
         let (name, text) = match library {
             Library::Path(path) => {
                 let text = fs::read_to_string(path)
@@ -120,7 +125,7 @@ impl Engine {
             }
             Library::Text(text) => ("<library_text>".to_string(), text.clone()),
         };
-        let mut parser = Parser::with_db(name, &text, self.db.clone(), true)
+        let mut parser = Parser::with_db(name, &text, db.clone(), true)
             .map_err(|e| Failure::new("library-parse", e.describe()))?;
         let script = Script::parse(&mut parser).map_err(|e| Failure::new("library-parse", e.describe()))?;
         warnings.extend(parser.warnings.iter().cloned());
@@ -129,7 +134,12 @@ impl Engine {
 
     /// Reads a tactics expression.
     pub(crate) fn parse_tactic(&self, text: &str) -> std::result::Result<TacticsExpression, Failure> {
-        let mut parser = Parser::with_db("<tactic>".to_string(), text, self.db.clone(), true)
+        self.parse_tactic_on(&self.db, text)
+    }
+
+    /// Reads a tactics expression over `db`.
+    pub(crate) fn parse_tactic_on(&self, db: &Db, text: &str) -> std::result::Result<TacticsExpression, Failure> {
+        let mut parser = Parser::with_db("<tactic>".to_string(), text, db.clone(), true)
             .map_err(|e| Failure::new("tactic-parse", e.describe()))?;
         parser.parse_tactics().map_err(|e| Failure::new("tactic-parse", e.describe()))
     }

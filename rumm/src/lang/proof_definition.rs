@@ -263,11 +263,8 @@ pub fn prove_theorem(
     if let Some((theorem_formula, essential_hypotheses)) = db.get_theorem_formulas(theorem) {
         say("====================================================\n\n".to_string());
         say(format!("Proof for {:?}:", theorem.to_string(&db)));
-        let goal = db.term_of(&theorem_formula, false, &|label| db.work_of_label(label));
-        let hypotheses = essential_hypotheses
-            .iter()
-            .map(|(l, f)| (*l, db.term_of(f, false, &|label| db.work_of_label(label))))
-            .collect();
+        let goal = db.term_of(&theorem_formula, false);
+        let hypotheses = essential_hypotheses.iter().map(|(l, f)| (*l, db.term_of(f, false))).collect();
         let mut context =
             Context::new(db.clone(), goal, Some(theorem), hypotheses, tactics_definitions, max_depth, trace.clone());
         context.set_cite_later(cite_later);

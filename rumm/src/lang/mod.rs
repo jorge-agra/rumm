@@ -5,10 +5,12 @@ mod expression;
 mod parameter_definition;
 mod proof_definition;
 mod tactics_definition;
+mod letters;
 mod terms;
 mod subst;
 
-pub use database::Db;
+pub use database::{is_reserved_symbol, work_of_name, Db};
+pub use letters::Letters;
 pub use terms::{instance_of, map_of, named_work_id, parse_work_name, work_name, Instance, Term, Var, VarMap, FRESH_BASE};
 pub use subst::{instantiate, parse_term, unify, Conversions, Subst, TermBuilder, TermToken, UnifyError};
 pub use database::scan_metavariables;

@@ -58,7 +58,6 @@ impl Parse for FormulaExpression {
             Some(Token::BeginSubstitutionKeyword) => {
                 match parser.parse_formula_or_substvar()? {
                     FormulaOrSubstitutionListId::Formula(substitute_what) => {
-                        let substitute_what = parser.term_of(&substitute_what);
                         parser.parse_token(Token::SubstitutionKeyword)?;
                         let substitute_with = parser.parse_formula_expression()?;
                         parser.parse_token(Token::SubstitutionKeyword)?;

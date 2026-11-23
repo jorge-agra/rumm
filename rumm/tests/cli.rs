@@ -363,7 +363,12 @@ fn databases_declare_no_metavariables() {
     let mut files: Vec<PathBuf> = fs::read_dir(fixtures()).unwrap().map(|e| e.unwrap().path()).collect();
     files.extend(fs::read_dir(root.join("rumm/examples")).unwrap().map(|e| e.unwrap().path()));
     let mut seen = 0;
-    for file in files.iter().filter(|f| f.extension().map_or(false, |e| e == "mm")) {
+    // The fixtures of the refusal tests (0601f) declare such symbols on purpose.
+    let refused = |f: &PathBuf| {
+        let name = f.file_name().unwrap().to_string_lossy();
+        name.starts_with("declares_amp_") || name == "upstream_examples.mm"
+    };
+    for file in files.iter().filter(|f| f.extension().map_or(false, |e| e == "mm") && !refused(f)) {
         seen += 1;
         let text = fs::read_to_string(file).unwrap();
         assert!(!text.split_whitespace().any(|t| t.starts_with('&')), "{} declares a metavariable", file.display());

@@ -172,7 +172,7 @@ impl Script {
     /// The names of work variables, separated by spaces (fresh ones named after those of the
     /// script).
     fn work_variable_names(&self, left: &[(u32, TypeCode)]) -> String {
-        let mut naming = Naming::new(self.highest.clone());
+        let mut naming = Naming::new(self.highest.clone(), self.db.letters());
         left.iter()
             .map(|(id, typecode)| naming.text(&self.db, *id, *typecode).unwrap_or_else(|_| "&?".to_string()))
             .collect::<Vec<_>>()

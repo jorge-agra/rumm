@@ -4,12 +4,11 @@
 //! tactic; rumm returns the new state, and keeps nothing.
 
 use crate::context::{Context, Naming, TermHypotheses, TraceSink};
-use crate::lang::{instantiate, scan_metavariables, work_name, Db, ProofStep, Term};
+use crate::lang::{instance_of, instantiate, scan_metavariables, Db, Letters, ProofStep, Term, VarMap};
 use crate::script::Failure;
 use crate::tactics::TacticsError;
 use crate::{Engine, Library};
-use metamath_rs::formula::Substitutions;
-use metamath_rs::{Formula, Label};
+use metamath_rs::Label;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -61,6 +60,9 @@ pub struct ApplyRequest {
     /// A tactics expression in `.rmm` syntax.
     pub tactic: String,
     pub max_depth: Option<usize>,
+    /// The typecode of each work variable letter (`'W' => "wff"`), when the caller gives its
+    /// own table; else the one derived from the database.
+    pub work_var_types: Option<BTreeMap<char, String>>,
 }
 
 /// What an `apply` produced.
@@ -92,7 +94,7 @@ pub struct ApplyOutcome {
 struct Step {
     label: String,
     typecode: String,
-    formula: Formula,
+    term: Term,
     reference: Option<String>,
     hyps: Vec<String>,
     deciders: Option<Vec<String>>,
@@ -118,9 +120,20 @@ fn pair(a: &str, b: &str) -> (String, String) {
     if a <= b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }
 }
 
-fn expression(db: &Db, typecode: &str, formula: &Formula) -> String {
-    let body = db.expression_body(formula);
-    if body.is_empty() { typecode.to_string() } else { format!("{} {}", typecode, body) }
+/// The text of a step: its typecode and the symbols of its term, work variables named by
+/// `naming` (those of the state keep their names).
+fn expression(db: &Db, typecode: &str, term: &Term, naming: &mut Naming) -> std::result::Result<String, Failure> {
+    let mut failed = None;
+    let body = db.term_text(term, &mut |id, tc| {
+        naming.text(db, id, tc).unwrap_or_else(|e| {
+            failed = Some(e);
+            String::new()
+        })
+    });
+    if let Some(e) = failed {
+        return Err(Failure::from_tactics_error(&e));
+    }
+    Ok(if body.is_empty() { typecode.to_string() } else { format!("{} {}", typecode, body) })
 }
 
 impl Engine {
@@ -138,8 +151,8 @@ impl Engine {
         trace: Option<TraceSink>,
         warnings: &mut Vec<String>,
     ) -> std::result::Result<Applied, Failure> {
-        // Work variables of the state, the tactic and the library must be declared before
-        // any of them is parsed; the fresh ones a tactic needs are numbered after them.
+        // The work variables the tactic makes are named after every `&W<n>` of the state, the
+        // tactic and the library.
         let mut highest: BTreeMap<char, usize> = BTreeMap::new();
         let mut note = |text: &str| {
             for (letter, index) in scan_metavariables(text) {
@@ -154,11 +167,14 @@ impl Engine {
         if let Library::Text(text) = &request.library {
             note(text);
         }
-        self.db.ensure_metavariables(&highest).map_err(|e| Failure::new("metavariables", e.describe()))?;
+        let letters = match &request.work_var_types {
+            None => self.db.letters(),
+            Some(table) => Letters::from_names(&self.db.database(), table).map_err(|e| Failure::new("invalid-work-var-types", e))?,
+        };
 
-        let script = self.load_script(&request.library, warnings)?;
-        let tactics = self.parse_tactic(&request.tactic)?;
-        let db = self.db.clone();
+        let db = self.db.with_letters(letters.clone());
+        let script = self.load_script_on(&db, &request.library, warnings)?;
+        let tactics = self.parse_tactic_on(&db, &request.tactic)?;
 
         let (theorem, steps) = read_state(&db, &request.state)?;
         let needed_before = settle(&db, theorem, &steps)?;
@@ -173,16 +189,15 @@ impl Engine {
 
         // The hypothesis steps are the hypotheses of the run. They are told apart by a label
         // of the database each (a new theorem has none of its own), mapped back to the step.
-        let term_of = |formula: &Formula| db.term_of(formula, false, &|label| db.work_of_label(label));
         let hypothesis_steps: Vec<&Step> = steps.iter().filter(|s| s.is_hypothesis()).collect();
         let placeholders = db.placeholder_labels(hypothesis_steps.len());
         let hypotheses: TermHypotheses =
-            placeholders.iter().zip(&hypothesis_steps).map(|(l, s)| (*l, term_of(&s.formula))).collect();
+            placeholders.iter().zip(&hypothesis_steps).map(|(l, s)| (*l, s.term.clone())).collect();
         let by_placeholder: HashMap<Label, String> =
             placeholders.iter().zip(&hypothesis_steps).map(|(l, s)| (*l, s.label.clone())).collect();
 
         let max_depth = request.max_depth.unwrap_or(self.max_depth);
-        let goal_term = term_of(&goal.formula);
+        let goal_term = goal.term.clone();
         let mut context = Context::new(
             db.clone(),
             goal_term.clone(),
@@ -195,13 +210,12 @@ impl Engine {
         context.set_stepwise();
         let (tree, subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
 
-        // What the tactic bound is replaced everywhere: in what it built (its terms, through
-        // the `Subst` it returned), and in the other steps of the state (their formulas, through
-        // the metavariables of the bound work variables). The work variables the tactic made
-        // are named here, in the order of the proof (after the highest index in use).
+        // What the tactic bound is replaced everywhere: in what it built and in the other steps
+        // of the state (through the `Subst` it returned). The work variables the tactic made are
+        // named here, in the order of the proof (after the highest index in use).
         let tactics_error = |e: TacticsError| Failure::from_tactics_error(&e);
         let tree = tree.instantiate(&subst);
-        let mut naming = Naming::new(highest.clone());
+        let mut naming = Naming::new(highest.clone(), letters.clone());
         let mut named = Ok(());
         tree.visit_terms(&db, &mut |term| {
             if named.is_ok() {
@@ -210,21 +224,8 @@ impl Engine {
         });
         named.map_err(tactics_error)?;
         if !tree.result().same(&instantiate(&goal_term, &subst)) {
-            let proved = formula_named(&db, tree.result(), &mut naming).map_err(tactics_error)?;
-            return Err(Failure::new(
-                "step-mismatch",
-                format!("the tactic proved {} instead of the goal", expression(&db, &goal.typecode, &proved)),
-            ));
-        }
-        let mut bindings = Substitutions::new();
-        for step in &steps {
-                for (label, _) in step.formula.labels_iter().filter(|(_, v)| *v) {
-                let Some(work) = db.work_of_label(label) else { continue };
-                let value = instantiate(&work, &subst);
-                if !value.same(&work) && bindings.get(label).is_none() {
-                    bindings.insert(label, formula_named(&db, &value, &mut naming).map_err(tactics_error)?);
-                }
-            }
+            let proved = expression(&db, &goal.typecode, tree.result(), &mut naming)?;
+            return Err(Failure::new("step-mismatch", format!("the tactic proved {} instead of the goal", proved)));
         }
 
         let mut labels: HashSet<String> = steps.iter().map(|s| s.label.clone()).collect();
@@ -273,10 +274,10 @@ impl Engine {
                 new_steps.extend(goal_step.clone());
                 continue;
             }
-            let formula = step.formula.substitute(&bindings);
-            let expr = expression(&db, &step.typecode, &formula);
+            let term = instantiate(&step.term, &subst);
+            let bound = !term.same(&step.term);
             let mut hyps = step.hyps.clone();
-            let mut changed = formula != step.formula;
+            let mut changed = bound;
             if let Some(number) = &alias {
                 for hyp in hyps.iter_mut().filter(|h| **h == goal_label) {
                     *hyp = number.clone();
@@ -286,9 +287,10 @@ impl Engine {
             if changed {
                 updated.push(step.label.clone());
             }
+            let expr = if bound { expression(&db, &step.typecode, &term, &mut naming)? } else { request.state.steps[index].expr.clone() };
             new_steps.push(StateStep {
                 label: step.label.clone(),
-                expr: if formula != step.formula { expr } else { request.state.steps[index].expr.clone() },
+                expr,
                 reference: step.reference.clone(),
                 hyps,
                 deciders: step.deciders.clone(),
@@ -316,22 +318,22 @@ impl Engine {
         dv.extend(needed);
         state.dv = dv.into_iter().collect();
 
-        let open: Vec<OpenGoal> = read
-            .iter()
-            .filter(|s| s.reference.is_none() && !s.is_hypothesis())
-            .map(|s| OpenGoal {
-                label: s.label.clone(),
-                expr: expression(&db, &s.typecode, &s.formula),
-                deciders: s.deciders.clone(),
-            })
-            .collect();
+        let mut open: Vec<OpenGoal> = Vec::new();
+        for s in read.iter().filter(|s| s.reference.is_none() && !s.is_hypothesis()) {
+            open.push(OpenGoal { label: s.label.clone(), expr: expression(&db, &s.typecode, &s.term, &mut naming)?, deciders: s.deciders.clone() });
+        }
         // The work variables left in the state: with no open goal left, the state is stuck
         // until the caller binds them, which it is told; it is not complete.
-        let mut left = BTreeSet::new();
+        let mut left = Vec::new();
         for step in &read {
-            db.metavariables_in(&step.formula, &mut left);
+            step.term.work_variables(&mut left);
         }
-        let unbound: Vec<String> = left.into_iter().collect();
+        let mut unbound = Vec::new();
+        for (id, typecode) in left {
+            unbound.push(naming.text(&db, id, typecode).map_err(tactics_error)?);
+        }
+        unbound.sort();
+        unbound.dedup();
         let proved = open.is_empty() && unbound.is_empty();
         Ok(Applied { produced, updated, removed, state, open, unbound, proved })
     }
@@ -352,8 +354,7 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn expression(&mut self, typecode: &str, term: &Term) -> std::result::Result<String, Failure> {
-        let formula = formula_named(self.db, term, self.naming).map_err(|e| Failure::from_tactics_error(&e))?;
-        Ok(expression(self.db, typecode, &formula))
+        expression(self.db, typecode, term, self.naming)
     }
 
     fn fresh_label(&mut self) -> String {
@@ -419,26 +420,7 @@ impl Builder<'_> {
     }
 }
 
-/// The formula of a term, its work variables written as the metavariables of their names
-/// (declared if needed).
-fn formula_named(db: &Db, term: &Term, naming: &mut Naming) -> std::result::Result<Formula, TacticsError> {
-    let named = term.replace_work(&mut |id, typecode| {
-        let id = naming.named_id(db, id, typecode)?;
-        let (letter, index) = work_name(id).expect("a named work variable");
-        let mut grown = db.clone();
-        grown
-            .ensure_metavariables(&BTreeMap::from([(letter, index)]))
-            .map_err(|e| TacticsError::MetavariableUnavailable(e.describe()))?;
-        let label = db
-            .metavariable(letter, index)
-            .and_then(|f| f.get_by_path(&[]))
-            .ok_or_else(|| TacticsError::MetavariableUnavailable(format!("&{}{} is not declared", letter, index)))?;
-        Ok(Term::Const(label))
-    })?;
-    db.formula_of(&named)
-}
-
-/// Reads a state: the theorem, and each step's formula.
+/// Reads a state: the theorem, and each step's term.
 fn read_state(db: &Db, state: &State) -> std::result::Result<(Option<Label>, Vec<Step>), Failure> {
     let theorem = match &state.theorem {
         None => None,
@@ -460,13 +442,13 @@ fn read_state(db: &Db, state: &State) -> std::result::Result<(Option<Label>, Vec
         if typecode.is_empty() || db.get_symbol(typecode.to_string()).is_none() {
             return Err(invalid(format!("step {}: the expression starts with no typecode: {}", step.label, step.expr)));
         }
-        let formula = db
-            .parse_expression(body)
+        let term = db
+            .parse_body(body, false)
             .map_err(|e| Failure::new("invalid-expression", format!("step {}: {}", step.label, e)))?;
         steps.push(Step {
             label: step.label.clone(),
             typecode: typecode.to_string(),
-            formula,
+            term,
             reference: step.reference.clone(),
             hyps: step.hyps.clone(),
             deciders: step.deciders.clone(),
@@ -492,7 +474,7 @@ fn settle(db: &Db, theorem: Option<Label>, steps: &[Step]) -> std::result::Resul
             if let (Some(frame_hyps), Some(reference)) = (&frame_hyps, &step.reference) {
                 let known = frame_hyps.iter().find(|(l, _)| db.label_name(*l) == *reference);
                 match known {
-                    Some((_, formula)) if *formula == step.formula => {}
+                    Some((_, formula)) if db.term_of(formula, false).same(&step.term) => {}
                     Some(_) => return Err(invalid(format!("hypothesis step {} differs from {}", step.label, reference))),
                     None => return Err(invalid(format!("step {}: {} is not a hypothesis of the theorem", step.label, reference))),
                 }
@@ -528,13 +510,17 @@ fn settle(db: &Db, theorem: Option<Label>, steps: &[Step]) -> std::result::Resul
             )));
         }
         let mismatch = || invalid(format!("step {} does not follow from {} and the steps it cites", step.label, reference));
-        let mut subst = Substitutions::new();
-        step.formula.unify(&conclusion, &mut subst).map_err(|_| mismatch())?;
+        let mut map = VarMap::new();
+        if !step.term.match_model(&db.term_of(&conclusion, true), &mut map) {
+            return Err(mismatch());
+        }
         for ((_, hypothesis), name) in hypotheses.iter().zip(&step.hyps) {
             let child = cited_step(name).ok_or_else(|| invalid(format!("step {} cites {}, which is not a step", step.label, name)))?;
-            steps[child].formula.unify(hypothesis, &mut subst).map_err(|_| mismatch())?;
+            if !steps[child].term.match_model(&db.term_of(hypothesis, true), &mut map) {
+                return Err(mismatch());
+            }
         }
-        db.check_distinct(theorem, cited, &subst, &Substitutions::new(), &mut needed)
+        db.check_distinct_terms(theorem, cited, &instance_of(&map), &mut needed)
             .map_err(|e| Failure::from_tactics_error(&e))?;
     }
     Ok(needed)

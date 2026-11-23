@@ -305,59 +305,30 @@ impl ParseToken for TermToken {
     }
 }
 
-/// Parses an untyped formula body. Names persist across calls; fresh names receive
-/// the next id above the map's maximum. The caller supplies the letter/type table.
+/// Parses a formula body (without its typecode) into a term. A token `work` knows is a work
+/// variable (its id and typecode); the others are symbols of the database. With `model`, the
+/// variables are bindable (`Term::Model`).
 pub fn parse_term(
     database: &Database,
     body: &str,
-    names: &mut HashMap<String, u32>,
-    letters: &dyn Fn(char) -> Option<TypeCode>,
+    work: &dyn Fn(&str) -> Option<(u32, TypeCode)>,
     model: bool,
 ) -> Result<Term, StmtParseError> {
     let nset = database.name_result();
     let mut offset = 0;
-    let mut tokens = body.split_whitespace().map(|text| {
+    let mut tokens = Vec::new();
+    for text in body.split_whitespace() {
         let start = offset + body[offset..].find(text).expect("token in body");
         offset = start + text.len();
         let span = Span::new(start as _, offset as _);
-        let mut chars = text.chars();
-        let tc = if chars.next() == Some('&') {
-            chars.next().and_then(|letter| {
-                let digits = chars.as_str();
-                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    letters(letter)
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
+        let kind = match work(text) {
+            Some((id, tc)) => TokenKind::WorkVar(id, tc),
+            None => TokenKind::Symbol(
+                nset.lookup_symbol(text.as_bytes()).ok_or(StmtParseError::ParsedStatementNoTypeCode)?.atom,
+            ),
         };
-        let kind = if let Some(tc) = tc {
-            let id = if let Some(id) = names.get(text) {
-                *id
-            } else {
-                let id = names
-                    .values()
-                    .copied()
-                    .max()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .ok_or(StmtParseError::ParsedStatementNoTypeCode)?;
-                names.insert(text.to_owned(), id);
-                id
-            };
-            TokenKind::WorkVar(id, tc)
-        } else {
-            TokenKind::Symbol(
-                nset.lookup_symbol(text.as_bytes())
-                    .ok_or(StmtParseError::ParsedStatementNoTypeCode)?
-                    .atom,
-            )
-        };
-        Ok(TermToken { kind, span })
-    });
-    let tokens: Vec<_> = tokens.by_ref().collect::<Result<_, _>>()?;
+        tokens.push(TermToken { kind, span });
+    }
     let grammar = database.grammar_result();
     grammar
         .parse_formula_with(
@@ -408,19 +379,46 @@ mod tests {
         }
     }
 
+    /// A work variable function giving each new name the next id above the table's highest,
+    /// over `letters` (as the parser did when it kept a name table).
+    fn named<'a>(
+        names: &'a std::cell::RefCell<HashMap<String, u32>>,
+        letters: &'a dyn Fn(char) -> Option<TypeCode>,
+    ) -> impl Fn(&str) -> Option<(u32, TypeCode)> + 'a {
+        move |text: &str| {
+            let mut chars = text.chars();
+            if chars.next() != Some('&') {
+                return None;
+            }
+            let typecode = letters(chars.next()?)?;
+            let digits = chars.as_str();
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let mut names = names.borrow_mut();
+            let id = match names.get(text) {
+                Some(id) => *id,
+                None => {
+                    let id = names.values().copied().max().unwrap_or(0) + 1;
+                    names.insert(text.to_owned(), id);
+                    id
+                }
+            };
+            Some((id, typecode))
+        }
+    }
+
     fn parse(db: &Database, text: &str, names: &mut HashMap<String, u32>) -> Term {
-        parse_term(
-            db,
-            text,
-            names,
-            &|c| match c {
-                'W' => Some(tc(db, "wff")),
-                'C' => Some(tc(db, "class")),
-                'S' => Some(tc(db, "setvar")),
-                _ => None,
-            },
-            false,
-        )
+        let cell = std::cell::RefCell::new(std::mem::take(names));
+        let letters = |c: char| match c {
+            'W' => Some(tc(db, "wff")),
+            'C' => Some(tc(db, "class")),
+            'S' => Some(tc(db, "setvar")),
+            _ => None,
+        };
+        let result = parse_term(db, text, &named(&cell, &letters), false);
+        *names = cell.into_inner();
+        result
         .unwrap_or_else(|error| panic!("parsing {:?}: {:?}", text, error))
     }
 
@@ -540,8 +538,9 @@ mod tests {
         );
         // No outer-parentheses fallback: only the database grammar is accepted (0601bal A).
         let letters = |c: char| (c == 'C').then(|| tc(&db, "class"));
-        assert!(parse_term(&db, "( &C1 = A )", &mut names, &letters, false).is_err());
-        assert!(parse_term(&db, "( ( ph -> ps ) )", &mut names, &letters, false).is_err());
+        let cell = std::cell::RefCell::new(names.clone());
+        assert!(parse_term(&db, "( &C1 = A )", &named(&cell, &letters), false).is_err());
+        assert!(parse_term(&db, "( ( ph -> ps ) )", &named(&cell, &letters), false).is_err());
         assert!(db.name_result().lookup_symbol(b"&W1").is_none());
         // A final conversion reduction delivered by knife remains a syntax node.
         let token = TermToken {
@@ -599,7 +598,7 @@ mod tests {
         assert!(matches!(unify(&a, &b, &s, &conv), Err(UnifyError::Clash)));
         assert!(s.lookup(1).is_none());
         assert_eq!(
-            parse_term(&db, "ph", &mut HashMap::new(), &|_| None, true).unwrap(),
+            parse_term(&db, "ph", &|_| None, true).unwrap(),
             model
         );
     }

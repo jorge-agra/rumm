@@ -236,28 +236,6 @@ pub fn parse_work_name(name: &str) -> Option<(char, usize)> {
 }
 
 impl Db {
-    /// The work variable a declared metavariable (`&W7`, by its `$f` label) stands for.
-    pub fn work_of_label(&self, label: Label) -> Option<Term> {
-        let database = self.database();
-        if !Self::label_is_metavariable(&database, label) {
-            return None;
-        }
-        let sref = database.statement_by_label(label)?;
-        let (letter, index) = parse_work_name(as_str(sref.math_at(1).slice))?;
-        let id = named_work_id(letter, index)?;
-        Some(Term::Work { id, typecode: database.label_typecode(label) })
-    }
-
-    /// Whether `label` is the `$f` of a metavariable.
-    pub fn is_metavariable(&self, label: Label) -> bool {
-        let database = self.database();
-        Self::label_is_metavariable(&database, label)
-    }
-
-    fn label_is_metavariable(database: &Database, label: Label) -> bool {
-        database.name_result().atom_name(label).starts_with(super::database::METAVARIABLE_LABEL_PREFIX.as_bytes())
-    }
-
     /// How many subterms a node of this syntax axiom has: its variables.
     fn arity(database: &Database, label: Label) -> usize {
         let Some(sref) = database.statement_by_label(label) else { return 0 };
@@ -268,33 +246,25 @@ impl Db {
             .count()
     }
 
-    /// The term of a formula. With `model`, the variables which are not work variables are
-    /// those of a cited statement (bindable); else they are constants. `work` gives the work
-    /// variable a declared metavariable stands for (`None` for any other variable).
-    pub fn term_of(&self, formula: &Formula, model: bool, work: &dyn Fn(Label) -> Option<Term>) -> Term {
+    /// The term of a formula of the database. With `model`, its variables are those of a
+    /// cited statement (bindable, `Term::Model`); else they are constants.
+    pub fn term_of(&self, formula: &Formula, model: bool) -> Term {
         let database = self.database();
         let mut labels = formula.labels_iter().peekable();
-        fn build(
-            database: &Database,
-            labels: &mut dyn Iterator<Item = (Label, bool)>,
-            model: bool,
-            work: &dyn Fn(Label) -> Option<Term>,
-        ) -> Term {
+        fn build(database: &Database, labels: &mut dyn Iterator<Item = (Label, bool)>, model: bool) -> Term {
             let (label, is_variable) = labels.next().expect("a formula is a complete tree");
             if is_variable {
-                if let Some(term) = work(label) {
-                    term
-                } else if model {
+                if model {
                     Term::Model(label)
                 } else {
                     Term::Const(label)
                 }
             } else {
                 let arity = Db::arity(database, label);
-                Term::Node(label, (0..arity).map(|_| build(database, labels, model, work)).collect())
+                Term::Node(label, (0..arity).map(|_| build(database, labels, model)).collect())
             }
         }
-        build(&database, &mut labels, model, work)
+        build(&database, &mut labels, model)
     }
 
     /// The symbols of a term (without its typecode), its work variables written by `name`.

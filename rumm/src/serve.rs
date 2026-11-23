@@ -111,7 +111,25 @@ fn parse_apply(request: &Map<String, Value>) -> std::result::Result<ApplyRequest
         .ok_or_else(|| Failure::new("missing-field", "missing field \"goal\" (a step label)"))?;
     let tactic = text_field(request, "tactic")?
         .ok_or_else(|| Failure::new("missing-field", "missing field \"tactic\" (a tactics expression)"))?;
-    Ok(ApplyRequest { library, state, goal, tactic, max_depth: max_depth(request)? })
+    Ok(ApplyRequest { library, state, goal, tactic, max_depth: max_depth(request)?, work_var_types: work_var_types(request)? })
+}
+
+/// `work_var_types`: an object from work variable letter to typecode (`{"W": "wff"}`), or absent.
+fn work_var_types(request: &Map<String, Value>) -> std::result::Result<Option<std::collections::BTreeMap<char, String>>, Failure> {
+    let bad = || Failure::new("invalid-request", "field \"work_var_types\" must map single letters to typecode names");
+    match request.get("work_var_types") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(table)) => {
+            let mut letters = std::collections::BTreeMap::new();
+            for (letter, typecode) in table {
+                let mut chars = letter.chars();
+                let (Some(c), None) = (chars.next(), chars.next()) else { return Err(bad()) };
+                letters.insert(c, typecode.as_str().ok_or_else(bad)?.to_string());
+            }
+            Ok(Some(letters))
+        }
+        Some(_) => Err(bad()),
+    }
 }
 
 /// `apply`: on failure the state is the one of the request, as it was sent.

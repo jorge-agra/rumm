@@ -3,7 +3,7 @@ use crate::tactics::Tactics;
 use crate::tactics::TacticsError;
 use crate::tactics::TacticsResult;
 use crate::lang::ProofStep;
-use crate::lang::{instantiate, named_work_id, work_name, Conversions, Db, Subst, Term, VarMap, FRESH_BASE};
+use crate::lang::{instantiate, named_work_id, work_name, Conversions, Db, Letters, Subst, Term, VarMap, FRESH_BASE};
 use crate::lang::TacticsDefinition;
 use crate::lang::TacticsDict;
 use core::fmt::{Debug, Formatter};
@@ -31,12 +31,14 @@ pub type TermHypotheses = Vec<(Label, Term)>;
 pub struct Naming {
     highest: BTreeMap<char, usize>,
     assigned: HashMap<u32, (char, usize)>,
+    letters: Letters,
 }
 
 impl Naming {
-    /// A naming whose fresh names come after `highest`, by letter.
-    pub fn new(highest: BTreeMap<char, usize>) -> Self {
-        Naming { highest, assigned: HashMap::new() }
+    /// A naming whose fresh names come after `highest`, by letter, the letter of a typecode
+    /// given by `letters`.
+    pub fn new(highest: BTreeMap<char, usize>, letters: Letters) -> Self {
+        Naming { highest, assigned: HashMap::new(), letters }
     }
 
     /// The letter and index of the work variable `id`, of typecode `typecode`.
@@ -47,9 +49,8 @@ impl Naming {
         if let Some(name) = self.assigned.get(&id) {
             return Ok(*name);
         }
-        let typecode_name = db.typecode_atom_name(typecode);
-        let letter = db.metavariable_letter(&typecode_name).ok_or_else(|| {
-            TacticsError::MetavariableUnavailable(format!("no work variable letter for typecode {}", typecode_name))
+        let letter = self.letters.letter(typecode).ok_or_else(|| {
+            TacticsError::MetavariableUnavailable(format!("no work variable letter for typecode {}", db.typecode_atom_name(typecode)))
         })?;
         let next = self.highest.entry(letter).or_insert(0);
         *next += 1;
@@ -298,12 +299,12 @@ impl<'a> Context {
 
     /// The term of a formula, with the variables of the theorem as constants.
     pub fn term_of(&self, formula: &Formula) -> Term {
-        self.db.term_of(formula, false, &|label| self.db.work_of_label(label))
+        self.db.term_of(formula, false)
     }
 
     /// The term of a cited statement's formula: its variables are `Term::Model`s.
     pub fn model_term_of(&self, formula: &Formula) -> Term {
-        self.db.term_of(formula, true, &|label| self.db.work_of_label(label))
+        self.db.term_of(formula, true)
     }
 
     /// The statement and the essential hypotheses of `label`, as terms whose variables are
