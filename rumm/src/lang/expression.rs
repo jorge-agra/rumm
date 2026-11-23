@@ -88,7 +88,7 @@ impl FormulaExpression {
     pub fn evaluate(&self, context: &Context) -> TacticsResult<Formula> {
         match self {
             FormulaExpression::Statement(e) => { let label = e.evaluate(context)?; Ok(context.get_theorem_formulas(label).ok_or(TacticsError::UnknownLabel(label))?.0) },
-            FormulaExpression::Goal => Ok(context.goal().clone()),
+            FormulaExpression::Goal => context.goal_formula(),
             FormulaExpression::Formula(f) => Ok(f.clone()),
             FormulaExpression::Variable(id) => context.get_formula_variable(id.to_string()).ok_or(TacticsError::UnknownFormulaVariable(id.to_string())),
             FormulaExpression::DirectSubstitution(what, with, in_expr) => Ok(in_expr.evaluate(context)?.substitute(context.variables()).replace(&what.substitute(context.variables()), &with.evaluate(context)?.substitute(context.variables()))),
@@ -124,7 +124,7 @@ impl TacticsExpression {
 		}
 	}
 
-	pub fn execute(&self, context: &mut Context) -> TacticsResult {
+	pub fn execute(&self, context: &mut Context) -> TacticsResult<crate::tactics::Proved> {
 		context.check_depth()?;
 		self.evaluate(&context)?.execute(context)
 	}

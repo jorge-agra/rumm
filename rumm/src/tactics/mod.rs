@@ -29,10 +29,14 @@ pub use use_script_tactics::UseScriptTactics;
 
 use crate::context::Context;
 use crate::lang::Display;
-use crate::lang::ProofStep;
+use crate::lang::{ProofStep, Subst};
 use crate::parser::Parse;
 
 pub type TacticsResult<T = ProofStep> = std::result::Result<T, TacticsError>;
+
+/// What a tactics returns: the proof step, and the bindings of the work variables extended
+/// by it. A failed tactics returns none, so what it bound is dropped with its error.
+pub type Proved = (ProofStep, Subst);
 
 #[derive(Debug)]
 pub enum TacticsError {
@@ -75,7 +79,8 @@ pub trait Tactics: Parse + Display {
     fn get_name(&self) -> String;
     //fn arg_types(&self) ->
     fn get_desc(&self) -> String;
-    fn execute(&self, context: &mut Context) -> TacticsResult;
+    /// Proves the goal of `context`, under its bindings (`Context::subst`).
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved>;
 
     /// Return a Arc to the tactics.
     fn into_arc(self) -> Arc<dyn Tactics>

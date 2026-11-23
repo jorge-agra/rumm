@@ -7,7 +7,8 @@ use crate::tactics::Tactics;
 use crate::tactics::TacticsError;
 use crate::tactics::TacticsResult;
 use core::fmt::Formatter;
-use metamath_rs::formula::Substitutions;
+use crate::lang::unify;
+use crate::tactics::Proved;
 
 /// A tactics which matches the goal with one of the hypothesis, or a zero-hypothesis theorem or axiom
 ///
@@ -36,33 +37,28 @@ impl Tactics for Hypothesis {
         "A tactics which matches the goal with one of the hypothesis.".to_string()
     }
 
-    fn execute(&self, context: &mut Context) -> TacticsResult {
+    fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter("!");
+        let goal = context.instantiate(context.goal());
         for (label, hyp) in context.hypotheses().iter() {
-            if context.goal().eq(hyp) {
+            if goal == context.instantiate(&context.term_of(hyp)) {
                 context.exit("Matched hypothesis!");
-                return Ok(ProofStep::hyp(
-                    *label,
-                    context.goal().clone(),
-                ));
+                return Ok((ProofStep::hyp(*label, context.goal().clone()), context.subst().clone()));
             }
         }
         for (hyp, step) in context.subgoals().iter() {
-            if context.goal().eq(hyp) {
+            if goal == context.instantiate(hyp) {
                 context.exit("Matched subgoal!");
-                return Ok(step.clone());
+                return Ok((step.clone(), context.subst().clone()));
             }
         }
         if context.stepwise() {
             // A goal with work variables may become a hypothesis by binding them.
             for (label, hyp) in context.hypotheses().iter() {
-                if let Ok(unified) = context.db.unify_terms(context.goal(), hyp, false) {
-                    let mut bindings = Substitutions::new();
-                    for (meta, term) in unified.meta.iter() {
-                        bindings.insert(*meta, context.db.formula_of(term)?);
-                    }
+                let hyp = context.term_of(hyp);
+                if let Ok(subst) = unify(&goal, &hyp, context.subst(), context.conversions()) {
                     context.exit("Matched hypothesis, binding work variables");
-                    return Ok(ProofStep::hyp_binding(*label, hyp.clone(), bindings));
+                    return Ok((ProofStep::hyp(*label, hyp), subst));
                 }
             }
         }

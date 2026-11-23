@@ -4,7 +4,7 @@
 //! tactic; rumm returns the new state, and keeps nothing.
 
 use crate::context::{Context, TraceSink};
-use crate::lang::{scan_metavariables, Db, Hypotheses, ProofStep};
+use crate::lang::{scan_metavariables, Db, Hypotheses, ProofStep, Term};
 use crate::script::Failure;
 use crate::tactics::TacticsError;
 use crate::{Engine, Library};
@@ -191,22 +191,27 @@ impl Engine {
             trace,
         );
         context.set_stepwise(highest);
-        let tree = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
+        let (tree, subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
 
-        // What the tactic bound is replaced everywhere: in what it built, and in the other
-        // steps of the state.
-        let bindings = tree.bindings();
-        let tree = tree.substitute_metavariables(&bindings);
-        if tree.result().substitute(&bindings) != goal.formula.substitute(&bindings) {
+        // What the tactic bound is replaced everywhere: in what it built (its terms, through
+        // the `Subst` it returned), and in the other steps of the state (their formulas, through
+        // the metavariables of the bound work variables).
+        let context = context.with_subst(subst);
+        let tactics_error = |e: TacticsError| Failure::from_tactics_error(&e);
+        let bindings = context.bindings().map_err(tactics_error)?;
+        let tree = tree.instantiate(context.subst(), &bindings);
+        if *tree.result() != context.instantiate(context.goal()) {
+            let proved = context.formula_of(tree.result()).map_err(tactics_error)?;
             return Err(Failure::new(
                 "step-mismatch",
-                format!("the tactic proved {} instead of the goal", expression(&db, &goal.typecode, tree.result())),
+                format!("the tactic proved {} instead of the goal", expression(&db, &goal.typecode, &proved)),
             ));
         }
 
         let mut labels: HashSet<String> = steps.iter().map(|s| s.label.clone()).collect();
         let mut builder = Builder {
             db: &db,
+            context: &context,
             labels: &mut labels,
             counter: 0,
             steps: Vec::new(),
@@ -320,6 +325,8 @@ impl Engine {
 /// Turns the proof the tactic returned into steps of the state.
 struct Builder<'a> {
     db: &'a Db,
+    /// Turns the terms of the proof into formulas.
+    context: &'a Context,
     labels: &'a mut HashSet<String>,
     counter: usize,
     steps: Vec<StateStep>,
@@ -329,6 +336,11 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn expression(&self, typecode: &str, term: &Term) -> std::result::Result<String, Failure> {
+        let formula = self.context.formula_of(term).map_err(|e| Failure::from_tactics_error(&e))?;
+        Ok(expression(self.db, typecode, &formula))
+    }
+
     fn fresh_label(&mut self) -> String {
         loop {
             self.counter += 1;
@@ -357,7 +369,7 @@ impl Builder<'_> {
                 let label = label.unwrap_or_else(|| self.fresh_label());
                 self.steps.push(StateStep {
                     label: label.clone(),
-                    expr: expression(self.db, typecode, result),
+                    expr: self.expression(typecode, result)?,
                     reference: None,
                     hyps: Vec::new(),
                     deciders: deciders.clone(),
@@ -375,7 +387,7 @@ impl Builder<'_> {
                     cites.push(self.convert(child, &child_typecode, None)?);
                 }
                 let reference = self.db.label_name(*apply);
-                let expr = expression(self.db, typecode, result);
+                let expr = self.expression(typecode, result)?;
                 let key = (reference.clone(), cites.clone(), expr.clone());
                 if label.is_none() {
                     if let Some(existing) = self.memo.get(&key) {

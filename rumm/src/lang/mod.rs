@@ -9,7 +9,7 @@ mod terms;
 mod subst;
 
 pub use database::Db;
-pub use terms::{compose_bindings, Term, Unified};
+pub use terms::Term;
 pub use subst::{instantiate, parse_term, unify, Conversions, Subst, TermBuilder, TermToken, UnifyError};
 pub use database::scan_metavariables;
 pub use database::Hypotheses;

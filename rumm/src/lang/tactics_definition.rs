@@ -93,7 +93,7 @@ impl TacticsDefinition {
     //		self.description.clone()
     //	}
     //
-    pub fn execute(&self, context: &mut Context) -> TacticsResult {
+    pub fn execute(&self, context: &mut Context) -> TacticsResult<crate::tactics::Proved> {
         self.tactics.execute(context)
     }
 

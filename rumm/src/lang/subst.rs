@@ -74,6 +74,33 @@ impl Subst {
         None
     }
 
+    /// The bindings of this value, numbering its fresh work variables after those of `later`
+    /// too (so that both can be used together without sharing an id).
+    pub fn renumbered_after(&self, later: &Subst) -> Self {
+        Self {
+            bindings: self.bindings.clone(),
+            next: self.next.max(later.next),
+        }
+    }
+
+    /// The work bindings this value has on top of `base`, which it extends, oldest first.
+    pub fn work_bindings_since(&self, base: &Subst) -> Vec<(u32, Term)> {
+        let stop = base.bindings.as_ref().map(Arc::as_ptr);
+        let mut found = Vec::new();
+        let mut cell = self.bindings.as_ref();
+        while let Some(binding) = cell {
+            if Some(Arc::as_ptr(binding)) == stop {
+                break;
+            }
+            if let Key::Work(id) = binding.key {
+                found.push((id, binding.term.clone()));
+            }
+            cell = binding.previous.as_ref();
+        }
+        found.reverse();
+        found
+    }
+
     pub fn fresh(&self, typecode: TypeCode) -> (Term, Self) {
         let next = self.next.checked_add(1).expect("work id exhausted");
         (
@@ -135,10 +162,11 @@ impl Conversions {
         self.conversions.get(&(from, to)).copied()
     }
 
-    fn typecode(&self, term: &Term) -> TypeCode {
+    /// The typecode of a term: the one of its root.
+    pub fn typecode(&self, term: &Term) -> TypeCode {
         match term {
             Term::Work { typecode, .. } => *typecode,
-            Term::Const(l) | Term::Meta(l) | Term::Model(l) | Term::Node(l, _) => self.types[l],
+            Term::Const(l) | Term::Model(l) | Term::Node(l, _) => self.types[l],
         }
     }
 }
