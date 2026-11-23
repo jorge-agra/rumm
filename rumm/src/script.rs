@@ -3,7 +3,7 @@ use crate::lang::{Db, Display};
 use crate::lang::{prove_theorem, TacticsExpression, ProofDefinition, TacticsDefinition, TacticsDict};
 use crate::parser::{Parse, Parser};
 use crate::tactics::TacticsError;
-use crate::context::{Naming, DEFAULT_MAX_DEPTH, TraceSink};
+use crate::context::{Naming, RunOptions, DEFAULT_MAX_DEPTH, TraceSink};
 use crate::lang::ExportError;
 use metamath_rs::formula::TypeCode;
 use std::collections::BTreeMap;
@@ -26,6 +26,10 @@ pub struct Script {
     /// Whether proofs may cite statements after their theorem (`--cite-later`); such proofs
     /// don't verify in place, only as new theorems at the end of the database.
     pub cite_later: bool,
+    /// Whether unbound setvar work variables become unused setvars (`--fill-setvars`).
+    pub fill_setvars: bool,
+    /// Whether the `$d` a proof needs are adopted, not refused (`--adopt-dv`).
+    pub adopt_dv: bool,
     /// Whether `execute` leaves out the trace of the proof searches (`--quiet`).
     pub quiet: bool,
     /// What the parser noticed without failing (e.g. a `load` it skipped).
@@ -68,6 +72,8 @@ impl Script {
             proof_definitions,
             max_depth: DEFAULT_MAX_DEPTH,
             cite_later: false,
+            fill_setvars: false,
+            adopt_dv: false,
             quiet: false,
             warnings: Vec::new(),
             highest: BTreeMap::new(),
@@ -139,7 +145,7 @@ impl Script {
     ) -> std::result::Result<(String, BTreeSet<(String, String)>), Failure> {
         let fail = |error: TacticsError| Failure::from_tactics_error(&error);
         let (step, _context) =
-            prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, self.cite_later, trace)
+            prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, &self.options(), trace)
                 .map_err(fail)?;
         // A proof with an open goal (a `decide`) is not complete either.
         let open = step.open_goals();
@@ -158,7 +164,7 @@ impl Script {
         }
         // The citations are checked again on the finished proof, whose instances are settled;
         // this also gives the `$d` it needs.
-        let distinct = step.distinct_variables(&self.db, Some(theorem)).map_err(fail)?;
+        let distinct = step.distinct_variables(&self.db, if self.adopt_dv { None } else { Some(theorem) }).map_err(fail)?;
         let mut arr = step.as_proof_tree_array(&self.db).map_err(|e| match e {
             ExportError::WorkVariables(left) => fail(TacticsError::UnresolvedMetavariables(self.work_variable_names(&left))),
             ExportError::Build(message) => Failure::new("export", message),
@@ -167,6 +173,11 @@ impl Script {
         let mut mmp = Vec::new();
         self.db.export_mmp(theorem, &distinct, &arr, &mut mmp);
         Ok((String::from_utf8_lossy(&mmp).into_owned(), distinct))
+    }
+
+    /// The options of the runs of the script.
+    pub fn options(&self) -> RunOptions {
+        RunOptions { cite_later: self.cite_later, fill_setvars: self.fill_setvars, adopt_dv: self.adopt_dv }
     }
 
     /// The names of work variables, separated by spaces (fresh ones named after those of the

@@ -444,3 +444,31 @@ fn a_batch_proof_leaves_a_middle_formula_to_its_subproofs() {
     assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
     assert!(out.contains("( ps -> th )") && out.contains("( ch -> th )"), "{}", out);
 }
+
+/// `--fill-setvars` (0601ad): a setvar work variable nothing binds becomes a setvar the proof
+/// doesn't use; a wff one is still a failure.
+#[test]
+fn fill_setvars_binds_a_leftover_setvar() {
+    let out = stdout(&rumm(&fixtures(), &["fill.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&S1\")"], "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "fill.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    assert!(out.contains("|- A. x ph"), "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "loose.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
+}
+
+/// `--adopt-dv` (0601ad): a `$d` the proof needs and the theorem doesn't declare is exported
+/// instead of refused; a pair whose two sides share a variable is refused either way.
+#[test]
+fn adopt_dv_exports_the_distinct_variables_a_proof_needs() {
+    let out = stdout(&rumm(&fixtures(), &["adopt.rmm"]));
+    let results = outcomes(&out);
+    assert!(results[0].contains("doesn't declare $d x ph"), "{}", out);
+    assert!(results[1].contains("both contain x"), "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--adopt-dv", "adopt.rmm"]));
+    let results = outcomes(&out);
+    assert_eq!(results[0], "Success", "{}", out);
+    assert!(section(&out, 1).lines().any(|l| l == "$d ph x"), "{}", out);
+    assert!(results[1].contains("both contain x"), "{}", out);
+}

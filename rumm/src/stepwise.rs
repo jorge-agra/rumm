@@ -3,7 +3,7 @@
 //! The caller owns the proof state. It hands rumm the whole state, one open goal and a
 //! tactic; rumm returns the new state, and keeps nothing.
 
-use crate::context::{Context, Naming, TermHypotheses, TraceSink};
+use crate::context::{Context, Naming, RunOptions, TermHypotheses, TraceSink};
 use crate::lang::{instance_of, instantiate, scan_metavariables, Db, Letters, ProofStep, Term, VarMap};
 use crate::script::Failure;
 use crate::tactics::TacticsError;
@@ -63,6 +63,8 @@ pub struct ApplyRequest {
     /// The typecode of each work variable letter (`'W' => "wff"`), when the caller gives its
     /// own table; else the one derived from the database.
     pub work_var_types: Option<BTreeMap<char, String>>,
+    /// `fill_setvars`, `adopt_dv` and `cite_later` of the request.
+    pub options: RunOptions,
 }
 
 /// What an `apply` produced.
@@ -177,7 +179,8 @@ impl Engine {
         let tactics = self.parse_tactic_on(&db, &request.tactic)?;
 
         let (theorem, steps) = read_state(&db, &request.state)?;
-        let needed_before = settle(&db, theorem, &steps)?;
+        let dv_theorem = if request.options.adopt_dv { None } else { theorem };
+        let needed_before = settle(&db, theorem, dv_theorem, &steps)?;
         let goal_index = steps
             .iter()
             .position(|s| s.label == request.goal)
@@ -208,7 +211,12 @@ impl Engine {
             trace,
         );
         context.set_stepwise();
-        let (tree, subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
+        context.set_options(&request.options);
+        let (tree, mut subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
+        if request.options.fill_setvars {
+            let others: Vec<Term> = steps.iter().map(|s| instantiate(&s.term, &subst)).collect();
+            subst = tree.instantiate(&subst).fill_setvars(&db, &others, &subst).map_err(|e| Failure::from_tactics_error(&e))?;
+        }
 
         // What the tactic bound is replaced everywhere: in what it built and in the other steps
         // of the state (through the `Subst` it returned). The work variables the tactic made are
@@ -307,7 +315,7 @@ impl Engine {
         // from what it cites, and the `$d` it needs must be declared.
         let mut state = State { theorem: request.state.theorem.clone(), steps: new_steps, dv: Vec::new() };
         let (_, read) = read_state(&db, &state)?;
-        let needed = settle(&db, theorem, &read).map_err(|f| {
+        let needed = settle(&db, theorem, dv_theorem, &read).map_err(|f| {
             if f.kind == "invalid-state" { Failure::new("step-mismatch", f.message) } else { f }
         })?;
         let mut dv: BTreeSet<(String, String)> = BTreeSet::new();
@@ -460,7 +468,7 @@ fn read_state(db: &Db, state: &State) -> std::result::Result<(Option<Label>, Vec
 /// Checks that each step follows from the statement it cites and the steps it cites as
 /// hypotheses, and gives the `$d` the citations need (as pairs of variable names, ordered).
 /// A citation which violates a `$d`, or one the theorem doesn't declare, is a failure.
-fn settle(db: &Db, theorem: Option<Label>, steps: &[Step]) -> std::result::Result<BTreeSet<(String, String)>, Failure> {
+fn settle(db: &Db, theorem: Option<Label>, dv_theorem: Option<Label>, steps: &[Step]) -> std::result::Result<BTreeSet<(String, String)>, Failure> {
     let index: HashMap<&str, usize> = steps.iter().enumerate().map(|(i, s)| (s.label.as_str(), i)).collect();
     let cited_step = |name: &str| index.get(name).or_else(|| index.get(format!("h{}", name).as_str())).copied();
     let mut needed = BTreeSet::new();
@@ -520,7 +528,7 @@ fn settle(db: &Db, theorem: Option<Label>, steps: &[Step]) -> std::result::Resul
                 return Err(mismatch());
             }
         }
-        db.check_distinct_terms(theorem, cited, &instance_of(&map), &mut needed)
+        db.check_distinct_terms(dv_theorem, cited, &instance_of(&map), &mut needed)
             .map_err(|e| Failure::from_tactics_error(&e))?;
     }
     Ok(needed)

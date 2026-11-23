@@ -47,7 +47,7 @@ impl dyn FilterFind {
             if let Ok(step) = self.check_match(context, &target, &statement, &tactics2, |map| {
                 context.message(format_args!("Found match with {}", DisplayPair(&label, &context.db)));
                 let checked: Instance = instance_of(map).into_iter().map(|(l, t)| (l, t.substitute(context.variables()))).collect();
-                context.db.check_distinct_terms(context.theorem(), label, &checked, &mut BTreeSet::new())?;
+                context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
                 let mut substeps = vec![];
                 let mut failed = false;
                 let mut known = context.subst().clone();
@@ -72,7 +72,7 @@ impl dyn FilterFind {
                 }
                 let instance = instance_of(&subgoal_map);
                 let checked: Instance = instance.iter().map(|(l, t)| (*l, t.substitute(context.variables()))).collect();
-                context.db.check_distinct_terms(context.theorem(), label, &checked, &mut BTreeSet::new())?;
+                context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
                 Ok((ProofStep::apply(label, substeps.into_boxed_slice(), subgoal, Box::new(instance)), known))
             }) {
                 context.exit("Find Successful!");

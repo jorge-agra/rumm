@@ -40,6 +40,12 @@ fn run() -> Result<bool> {
         .arg(Arg::with_name("CITE_LATER").long("cite-later").help(
             "Let proofs cite statements after the theorem they prove (as if it were appended at the end of the database); such proofs don't verify in place",
         ))
+        .arg(Arg::with_name("FILL_SETVARS").long("fill-setvars").help(
+            "Bind each setvar work variable a proof leaves unbound to a setvar the proof doesn't use",
+        ))
+        .arg(Arg::with_name("ADOPT_DV").long("adopt-dv").help(
+            "Adopt the $d a proof needs, which its theorem doesn't declare, instead of refusing the proof",
+        ))
         .arg(Arg::with_name("QUIET").long("quiet").help(
             "Leave out the trace of the proof searches: print only the header, the outcome and the proof of each proof",
         ))
@@ -72,6 +78,8 @@ fn run() -> Result<bool> {
     script.max_depth = max_depth;
     script.cite_later = matches.is_present("CITE_LATER");
     script.quiet = matches.is_present("QUIET");
+    script.fill_setvars = matches.is_present("FILL_SETVARS");
+    script.adopt_dv = matches.is_present("ADOPT_DV");
     script.execute()?;
     Ok(true)
 }

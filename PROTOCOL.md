@@ -150,6 +150,10 @@ before the goal. rumm checks the state it is given: a step which doesn't follow 
   `apply` and `!` bind the work variables of the goal; the bindings are applied to every step of the new
   state, and so `( ph -> &W1 )` and `( &W1 -> ch )` stay in step. A name in a `match` or `find`
   pattern is a pattern variable, bound for its arm only: a library's `&W1` there is not the state's.
+- **Options.** `"fill_setvars": true` binds each setvar work variable the tactic leaves unbound to a
+  setvar no step uses; `"adopt_dv": true` adds to `dv` the pairs a database theorem doesn't declare,
+  instead of failing `distinct-variable`; `"cite_later": true` lets the tactic cite statements after the
+  theorem. All false by default; `prove` takes them too.
 - **`$d`.** The returned `dv` is the request's `dv` plus the pairs the steps need. A database theorem
   must declare them (`distinct-variable` otherwise); for `theorem: null` they are exported to be declared.
   A pair holding a work variable is checked when the variable is bound: the `apply` whose subproof

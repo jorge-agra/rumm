@@ -100,7 +100,7 @@ impl Apply {
         if known.work_bindings_since(context.subst()).is_empty() {
             return Ok(());
         }
-        if let Err(e) = step.instantiate(known).distinct_variables(&context.db, context.theorem()) {
+        if let Err(e) = step.instantiate(known).distinct_variables(&context.db, context.dv_theorem()) {
             context.exit(format_args!("Apply violates $d once bound: {:?}", e));
             return Err(e);
         }
@@ -152,7 +152,7 @@ impl Apply {
             }
         };
         let checked: Instance = variables.iter().map(|v| (*v, instantiate(&instance[v], &known))).collect();
-        if let Err(e) = db.check_distinct_terms(context.theorem(), theorem, &checked, &mut BTreeSet::new()) {
+        if let Err(e) = db.check_distinct_terms(context.dv_theorem(), theorem, &checked, &mut BTreeSet::new()) {
             context.exit(format_args!("Apply violates $d: {:?}", e));
             return Err(e);
         }

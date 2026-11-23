@@ -1,5 +1,5 @@
 use crate::lang::TacticsExpression;
-use crate::context::{Context, TraceSink};
+use crate::context::{Context, RunOptions, TraceSink};
 use crate::error::Result;
 use crate::lang::TacticsDict;
 use crate::lang::{instantiate, Db, Display, Instance, Subst, Term};
@@ -193,6 +193,33 @@ impl ProofStep {
         Ok(())
     }
 
+    /// Binds each setvar work variable left in the proof (or in `others`) to a distinct setvar
+    /// of the database which no term of the proof nor of `others` uses, in database order: a
+    /// fresh bound variable, as MMX's `fillSetvars`. Fails if none is left.
+    pub fn fill_setvars(&self, db: &Db, others: &[Term], subst: &Subst) -> std::result::Result<Subst, TacticsError> {
+        let Some(setvar) = db.get_symbol("setvar".to_string()) else { return Ok(subst.clone()) };
+        let mut left = Vec::new();
+        let mut used = Vec::new();
+        self.visit_terms(db, &mut |term| {
+            term.work_variables(&mut left);
+            term.variables(&mut used);
+        });
+        for term in others {
+            term.work_variables(&mut left);
+            term.variables(&mut used);
+        }
+        let mut pool = db.floating_of_typecode(setvar).into_iter().filter(|l| !used.contains(l));
+        let mut filled = subst.clone();
+        for (id, typecode) in left.into_iter().filter(|(_, tc)| *tc == setvar) {
+            let label = pool.next().ok_or_else(|| {
+                TacticsError::MetavariableUnavailable("no unused setvar is left for a setvar work variable".to_string())
+            })?;
+            filled = filled.extend(id, Term::Const(label));
+            let _ = typecode;
+        }
+        Ok(filled)
+    }
+
     /// The proof as a proof tree. Fails if work variables are left, or if a citation can't be
     /// written out.
     pub fn as_proof_tree_array(&self, db: &Db) -> std::result::Result<ProofTreeArray, ExportError> {
@@ -232,7 +259,7 @@ impl Parse for ProofDefinition {
 
 impl ProofDefinition {
     pub fn prove(&self, db: Db, tactics_definitions: TacticsDict, max_depth: usize, trace: Option<TraceSink>) -> std::result::Result<(ProofStep, Context), TacticsError> {
-        prove_theorem(self.theorem, &self.tactics, db, tactics_definitions, max_depth, false, trace)
+        prove_theorem(self.theorem, &self.tactics, db, tactics_definitions, max_depth, &RunOptions::default(), trace)
     }
 
     pub fn theorem(&self) -> Label {
@@ -252,7 +279,7 @@ pub fn prove_theorem(
     db: Db,
     tactics_definitions: TacticsDict,
     max_depth: usize,
-    cite_later: bool,
+    options: &RunOptions,
     trace: Option<TraceSink>,
 ) -> std::result::Result<(ProofStep, Context), TacticsError> {
     let say = |text: String| {
@@ -267,8 +294,11 @@ pub fn prove_theorem(
         let hypotheses = essential_hypotheses.iter().map(|(l, f)| (*l, db.term_of(f, false))).collect();
         let mut context =
             Context::new(db.clone(), goal, Some(theorem), hypotheses, tactics_definitions, max_depth, trace.clone());
-        context.set_cite_later(cite_later);
-        let (step, subst) = tactics.execute(&mut context)?;
+        context.set_options(options);
+        let (step, mut subst) = tactics.execute(&mut context)?;
+        if options.fill_setvars {
+            subst = step.instantiate(&subst).fill_setvars(&db, &[], &subst)?;
+        }
         let context = context.with_subst(subst);
         Ok((step.instantiate(context.subst()), context))
     } else {

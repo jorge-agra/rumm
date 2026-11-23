@@ -14,7 +14,7 @@ pub mod serve;
 pub mod stepwise;
 pub mod tactics;
 
-pub use context::{TraceSink, DEFAULT_MAX_DEPTH};
+pub use context::{RunOptions, TraceSink, DEFAULT_MAX_DEPTH};
 pub use script::{Failure, Proof, ProofLine, Script};
 
 use error::Result;
@@ -45,6 +45,8 @@ pub struct ProveRequest {
     pub tactic: Option<String>,
     /// Overrides the engine's depth budget for this request.
     pub max_depth: Option<usize>,
+    /// `fill_setvars`, `adopt_dv` (and `cite_later`) of the request.
+    pub options: RunOptions,
 }
 
 /// What came of a [`ProveRequest`].
@@ -101,7 +103,10 @@ impl Engine {
         trace: Option<TraceSink>,
         warnings: &mut Vec<String>,
     ) -> std::result::Result<Proof, Failure> {
-        let script = self.load_script(&request.library, warnings)?;
+        let mut script = self.load_script(&request.library, warnings)?;
+        script.cite_later = request.options.cite_later;
+        script.fill_setvars = request.options.fill_setvars;
+        script.adopt_dv = request.options.adopt_dv;
         let theorem: Label = self
             .db
             .get_theorem_label(request.theorem.clone())

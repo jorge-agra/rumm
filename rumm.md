@@ -255,6 +255,8 @@ Tactics may call each other recursively, and a script can make them cycle (`equa
 
 A proof may only cite statements which come before its theorem in the database, so that it verifies in place; `apply` of a later statement fails with `CitedAfterGoal`, and `find` doesn't see them. The command line switch `--cite-later` lifts this: each goal is proved as if it were a new theorem appended at the end of the database, and may cite every statement, including its own. Such proofs don't verify in place.
 
+Two more switches change what a proof may be, as MMX's tactic options do (0601ad). With `--fill-setvars`, each setvar work variable a proof leaves unbound becomes a setvar of the database which the proof doesn't use (a fresh bound variable), in database order; a work variable of another typecode left unbound still fails the proof. With `--adopt-dv`, a `$d` a citation needs and the theorem doesn't declare is exported with the proof (`$d ph x`) instead of refusing it; a `$d` whose two sides share a variable is refused either way. The `prove` and `apply` requests take them as the fields `fill_setvars` and `adopt_dv` (and `cite_later`).
+
 The command line prints the trace of each proof search, then its outcome and proof. The switch `--quiet` leaves out the trace: each proof prints only its `Proof for "<label>":` header, `Success` and the proof, or `Failure: ...`. On long scripts most of the time goes to the trace (the 784 proofs of mm-tactics' `solver3.rmm` print 75 MB of it).
 
 ## Failures

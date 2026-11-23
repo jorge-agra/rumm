@@ -220,6 +220,18 @@ impl Db {
         self.intern.borrow()
     }
 
+    /// The `$f` labels of a typecode, in database order.
+    pub fn floating_of_typecode(&self, typecode: TypeCode) -> Vec<Label> {
+        let database = self.intern.borrow();
+        let nset = database.name_result();
+        database
+            .statements()
+            .filter(|s| s.statement_type() == StatementType::Floating)
+            .filter(|s| nset.lookup_symbol(s.math_at(0).slice).map(|sym| sym.atom) == Some(typecode))
+            .filter_map(|s| nset.lookup_label(s.label()).map(|l| l.atom))
+            .collect()
+    }
+
     /// The `$f` labels of a statement's frame, which key its substitutions, in order.
     pub fn floating_labels(&self, label: Label) -> Vec<Label> {
         let database = self.intern.borrow();

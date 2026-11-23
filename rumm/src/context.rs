@@ -117,6 +117,20 @@ pub struct Context {
     /// Whether statements after the goal's theorem may be cited (`--cite-later`): the goal is
     /// then treated as if it were appended at the end of the database.
     cite_later: bool,
+    /// Whether the `$d` a proof needs and the theorem doesn't declare are adopted (`--adopt-dv`)
+    /// rather than refused.
+    adopt_dv: bool,
+}
+
+/// The options of a run which change what a proof may be (see `rumm.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunOptions {
+    /// `--cite-later`: cite statements after the theorem.
+    pub cite_later: bool,
+    /// `--fill-setvars`: each setvar work variable left unbound becomes an unused setvar.
+    pub fill_setvars: bool,
+    /// `--adopt-dv`: the `$d` the proof needs are adopted for the theorem, not refused.
+    pub adopt_dv: bool,
 }
 
 impl Debug for Context {
@@ -155,6 +169,7 @@ impl<'a> Context {
             trace,
             stepwise: false,
             cite_later: false,
+            adopt_dv: false,
         }
     }
 
@@ -343,6 +358,19 @@ impl<'a> Context {
     /// Lets this context (and those made from it) cite statements after the goal's theorem.
     pub fn set_cite_later(&mut self, cite_later: bool) {
         self.cite_later = cite_later;
+    }
+
+    /// Applies the options of a run.
+    pub fn set_options(&mut self, options: &RunOptions) {
+        self.cite_later = options.cite_later;
+        self.adopt_dv = options.adopt_dv;
+    }
+
+    /// The theorem whose frame the `$d` of the citations are checked against: `None` with
+    /// `adopt_dv` (any pair of distinct variables is then accepted, and becomes a `$d` of the
+    /// result; a pair sharing a variable still fails).
+    pub fn dv_theorem(&self) -> Option<Label> {
+        if self.adopt_dv { None } else { self.theorem }
     }
 
     /// The theorem whose position bounds what may be cited: `None` (no bound) with `cite_later`.

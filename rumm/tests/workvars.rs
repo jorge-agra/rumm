@@ -239,3 +239,28 @@ fn a_subgoal_passes_its_bindings_to_the_rest_of_the_proof() {
     assert_eq!(step_of(&r["state"], "qed")["hyps"], json!(["1", "3"]), "{}", r);
     assert_eq!(r["proved"], json!(true), "{}", r);
 }
+
+/// The `apply` request takes `fill_setvars` and `adopt_dv` too (0601ad).
+#[test]
+fn an_apply_request_may_fill_setvars_and_adopt_dv() {
+    let mut session = Session::on("fill.mm");
+    let state = json!({ "theorem": "th", "dv": [], "steps": [
+        step("h1", "|- ph", Some("th.1"), &[]),
+        step("qed", "|- ph", None, &[]),
+    ] });
+    let tactic = "{ apply ~ax-mp { apply ~ax-gen ! } { apply ~sp } }";
+    let r = session.apply(&state, "qed", tactic);
+    ok(&r);
+    assert_eq!(r["unbound"], json!(["&S1"]), "{}", r);
+    let request = json!({ "id": 1, "method": "apply", "library_text": "", "state": state, "goal": "qed", "tactic": tactic, "fill_setvars": true });
+    let r: Value = serde_json::from_str(&handle_line(&mut session.engine, &request.to_string(), None)).unwrap();
+    ok(&r);
+    assert_eq!(r["proved"], json!(true), "{}", r);
+    let mut session = Session::on("dv.mm");
+    let state = json!({ "theorem": "dvbad", "dv": [], "steps": [step("qed", "|- ( ph -> A. x ph )", None, &[])] });
+    assert_eq!(session.apply(&state, "qed", "{ apply ~ax-5 }")["error"]["kind"], json!("distinct-variable"));
+    let request = json!({ "id": 1, "method": "apply", "library_text": "", "state": state, "goal": "qed", "tactic": "{ apply ~ax-5 }", "adopt_dv": true });
+    let r: Value = serde_json::from_str(&handle_line(&mut session.engine, &request.to_string(), None)).unwrap();
+    ok(&r);
+    assert_eq!(r["state"]["dv"], json!([["ph", "x"]]), "{}", r);
+}

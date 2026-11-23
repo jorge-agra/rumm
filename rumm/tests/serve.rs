@@ -67,6 +67,7 @@ fn the_library_proves_a_theorem_and_traces_to_its_sink_only() {
         theorem: "panics".to_string(),
         tactic: Some(PANICS_TACTIC.to_string()),
         max_depth: None,
+        options: Default::default(),
     };
     let outcome = engine.prove(&request, Some(trace));
     let proof = outcome.proof.expect("proved");
