@@ -46,16 +46,14 @@ impl Tactics for Try {
     fn execute(&self, context: &mut Context) -> TacticsResult<Proved> {
         context.enter("Try");
         for t in &self.tactics {
-            // A failed branch leaves nothing behind: not even the numbers of the fresh work
-            // variables it handed out (a stepwise run).
-            let mark = context.fresh_mark();
+            // A failed branch leaves nothing behind: it returns no `Subst`, so neither what it
+            // bound nor the fresh work variables it made are seen by the next branch.
             match t.execute(context) {
                 Ok(step) => {
                     context.exit("Try Successful");
                     return Ok(step);
                 },
                 Err(e) => {
-                    context.fresh_reset(mark);
                     context.message(format_args!("{:?}",e));
                 },
             }

@@ -99,15 +99,14 @@ fn depth_budget_is_set_on_the_command_line() {
 }
 
 #[test]
-fn panic_while_building_a_proof_fails_that_proof_only() {
+fn a_variable_no_goal_fixes_is_proved_as_a_work_variable() {
+    // `ax-mp`'s `ph` is a work variable, which `!` binds from the hypotheses (0601ac); it used
+    // to be left without substitution, and the export failed.
     let output = rumm(&fixtures(), &["export_panic.rmm"]);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let results = outcomes(&out);
-    assert_eq!(results.len(), 2, "{}", out);
-    assert!(results[0].starts_with("Failure: panic:"), "{:?}", results);
-    assert!(results[0].contains("No substitution for wph"), "{:?}", results);
-    assert_eq!(results[1], "Success");
+    assert_eq!(outcomes(&out), vec!["Success", "Success"], "{}", out);
+    assert!(section(&out, 1).contains("qed:1,2:ax-mp |- ps"), "{}", out);
     assert!(out.contains("df-tru"), "the later proof is exported");
 }
 
@@ -362,7 +361,12 @@ fn databases_declare_no_metavariables() {
     let mut files: Vec<PathBuf> = fs::read_dir(fixtures()).unwrap().map(|e| e.unwrap().path()).collect();
     files.extend(fs::read_dir(root.join("rumm/examples")).unwrap().map(|e| e.unwrap().path()));
     let mut seen = 0;
-    for file in files.iter().filter(|f| f.extension().map_or(false, |e| e == "mm")) {
+    // The fixtures of the refusal tests (0601f) declare such symbols on purpose.
+    let refused = |f: &PathBuf| {
+        let name = f.file_name().unwrap().to_string_lossy();
+        name.starts_with("declares_amp_") || name == "upstream_examples.mm"
+    };
+    for file in files.iter().filter(|f| f.extension().map_or(false, |e| e == "mm") && !refused(f)) {
         seen += 1;
         let text = fs::read_to_string(file).unwrap();
         assert!(!text.split_whitespace().any(|t| t.starts_with('&')), "{} declares a metavariable", file.display());
@@ -403,13 +407,68 @@ fn a_metavariable_never_reaches_a_complete_proof() {
     assert!(output.status.success(), "{}{}", out, stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 3, "{}", out);
-    // Unbound, left in the proof: reported, with its name; no proof exported.
-    assert_eq!(results[0], "Failure: UnresolvedMetavariables(\"&W1\")", "{:?}", results);
-    assert!(!section(&out, 1).contains("qed::"), "{}", section(&out, 1));
-    // Bound by a `match`: substituted, complete, and no metavariable in the export.
-    assert_eq!(results[1], "Success", "{:?}", results);
+    // A work variable given for a variable is bound by the goal, as in a stepwise request
+    // (0601ac): the proofs are complete, with no work variable in the export.
+    assert_eq!(results, vec!["Success"; 3], "{:?}", results);
+    assert!(section(&out, 1).contains("qed::id |- ( ph -> ph )"));
     assert!(section(&out, 2).contains("qed::id |- ( ph -> ph )"));
-    assert!(!section(&out, 2).contains("rumm.mv."), "{}", section(&out, 2));
-    // The `df-mod` justify shape: a metavariable given for a variable stays in the proof.
-    assert_eq!(results[2], "Failure: UnresolvedMetavariables(\"&C2\")", "{:?}", results);
+    assert!(section(&out, 3).contains("qed::eqid |- c0 = c0"));
+    for line in out.lines().filter(|l| l.starts_with("qed:") || l.starts_with("$=")) {
+        assert!(!line.contains('&'), "{}", out);
+    }
+    // A work variable which nothing binds: reported, with its name; no proof exported.
+    let output = rumm(&fixtures(), &["loose.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
+    assert!(!section(&out, 1).contains("qed:"), "{}", section(&out, 1));
+}
+
+/// A database declaring a symbol reserved for work variables is refused at load: one error
+/// naming it, no knife redeclaration diagnostic, no proof run (0601f).
+#[test]
+fn a_database_declaring_a_reserved_symbol_runs_no_proof() {
+    let output = rumm(&fixtures(), &["declares_amp.rmm"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}{}", out, err);
+    let all = format!("{}{}", out, err);
+    assert!(all.contains("\"&W1\""), "{}", all);
+    assert!(!all.contains("Redeclared") && !all.contains("Proof for"), "{}", all);
+}
+
+/// A batch run binds work variables as a stepwise request does (0601ac): the middle formula of
+/// the inner `syl` is fixed by its first subproof, with no `with`.
+#[test]
+fn a_batch_proof_leaves_a_middle_formula_to_its_subproofs() {
+    let output = rumm(&fixtures(), &["chain3.rmm"]);
+    let out = stdout(&output);
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    assert!(out.contains("( ps -> th )") && out.contains("( ch -> th )"), "{}", out);
+}
+
+/// `--fill-setvars` (0601ad): a setvar work variable nothing binds becomes a setvar the proof
+/// doesn't use; a wff one is still a failure.
+#[test]
+fn fill_setvars_binds_a_leftover_setvar() {
+    let out = stdout(&rumm(&fixtures(), &["fill.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&S1\")"], "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "fill.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    assert!(out.contains("|- A. x ph"), "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "loose.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
+}
+
+/// `--adopt-dv` (0601ad): a `$d` the proof needs and the theorem doesn't declare is exported
+/// instead of refused; a pair whose two sides share a variable is refused either way.
+#[test]
+fn adopt_dv_exports_the_distinct_variables_a_proof_needs() {
+    let out = stdout(&rumm(&fixtures(), &["adopt.rmm"]));
+    let results = outcomes(&out);
+    assert!(results[0].contains("doesn't declare $d x ph"), "{}", out);
+    assert!(results[1].contains("both contain x"), "{}", out);
+    let out = stdout(&rumm(&fixtures(), &["--adopt-dv", "adopt.rmm"]));
+    let results = outcomes(&out);
+    assert_eq!(results[0], "Success", "{}", out);
+    assert!(section(&out, 1).lines().any(|l| l == "$d ph x"), "{}", out);
+    assert!(results[1].contains("both contain x"), "{}", out);
 }

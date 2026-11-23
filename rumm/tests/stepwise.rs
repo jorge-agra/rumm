@@ -313,16 +313,17 @@ fn a_goal_closed_by_a_hypothesis_alone_cannot_be_the_conclusion() {
 }
 
 /// `proved` is a claim about the whole state: a work variable left in a state with no open
-/// goal can't be proved, and the request which would leave it fails.
+/// goal can't be proved. The request succeeds, and says which work variables are left (0601e).
 #[test]
 fn a_state_with_no_open_goal_and_a_work_variable_left_is_not_complete() {
     let mut session = Session::on(&fixture("step.mm"));
     let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- ( ph -> ( &W1 -> ph ) )", None, &[])] });
     let r = session.apply(&state, "qed", "{ apply ~ax-1 }");
-    assert_eq!(r["ok"], json!(false), "{}", r);
-    assert_eq!(r["error"]["kind"], json!("unresolved-metavariables"));
-    assert!(r["error"]["message"].as_str().unwrap().contains("&W1"));
-    assert_eq!(r["state"], state);
+    ok(&r);
+    assert_eq!(r["proved"], json!(false), "{}", r);
+    assert_eq!(r["open"], json!([]), "{}", r);
+    assert_eq!(r["unbound"], json!(["&W1"]), "{}", r);
+    assert_eq!(step_of(&r["state"], "qed")["ref"], json!("ax-1"), "{}", r);
     // With an open goal left, a work variable is fine.
     let r = session.apply(&state, "qed", "{ apply ~syl ? ? }");
     ok(&r);

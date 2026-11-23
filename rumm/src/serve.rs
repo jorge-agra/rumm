@@ -85,7 +85,7 @@ fn parse_prove(request: &Map<String, Value>) -> std::result::Result<ProveRequest
             Failure::new("invalid-request", "field \"max_depth\" must be a non-negative integer")
         })? as usize),
     };
-    Ok(ProveRequest { library, theorem, tactic: text_field(request, "tactic")?, max_depth })
+    Ok(ProveRequest { library, theorem, tactic: text_field(request, "tactic")?, max_depth, options: run_options(request)? })
 }
 
 fn max_depth(request: &Map<String, Value>) -> std::result::Result<Option<usize>, Failure> {
@@ -111,7 +111,35 @@ fn parse_apply(request: &Map<String, Value>) -> std::result::Result<ApplyRequest
         .ok_or_else(|| Failure::new("missing-field", "missing field \"goal\" (a step label)"))?;
     let tactic = text_field(request, "tactic")?
         .ok_or_else(|| Failure::new("missing-field", "missing field \"tactic\" (a tactics expression)"))?;
-    Ok(ApplyRequest { library, state, goal, tactic, max_depth: max_depth(request)? })
+    Ok(ApplyRequest { library, state, goal, tactic, max_depth: max_depth(request)?, work_var_types: work_var_types(request)?, options: run_options(request)? })
+}
+
+/// The boolean options `cite_later`, `fill_setvars` and `adopt_dv` (all false when absent).
+fn run_options(request: &Map<String, Value>) -> std::result::Result<crate::RunOptions, Failure> {
+    let flag = |name: &str| match request.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(Failure::new("invalid-request", format!("field \"{}\" must be a boolean", name))),
+    };
+    Ok(crate::RunOptions { cite_later: flag("cite_later")?, fill_setvars: flag("fill_setvars")?, adopt_dv: flag("adopt_dv")? })
+}
+
+/// `work_var_types`: an object from work variable letter to typecode (`{"W": "wff"}`), or absent.
+fn work_var_types(request: &Map<String, Value>) -> std::result::Result<Option<std::collections::BTreeMap<char, String>>, Failure> {
+    let bad = || Failure::new("invalid-request", "field \"work_var_types\" must map single letters to typecode names");
+    match request.get("work_var_types") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(table)) => {
+            let mut letters = std::collections::BTreeMap::new();
+            for (letter, typecode) in table {
+                let mut chars = letter.chars();
+                let (Some(c), None) = (chars.next(), chars.next()) else { return Err(bad()) };
+                letters.insert(c, typecode.as_str().ok_or_else(bad)?.to_string());
+            }
+            Ok(Some(letters))
+        }
+        Some(_) => Err(bad()),
+    }
 }
 
 /// `apply`: on failure the state is the one of the request, as it was sent.
@@ -119,7 +147,7 @@ fn handle_apply(engine: &mut Engine, id: &Value, request: &Map<String, Value>, t
     let unchanged = request.get("state").cloned().unwrap_or(Value::Null);
     let rejected = |error: Failure, open: Vec<Value>, warnings: Vec<String>| {
         json!({ "id": id, "ok": false, "produced": [], "updated": [], "removed": [], "state": unchanged, "open": open,
-                "proved": false, "error": error, "warnings": warnings })
+                "unbound": [], "proved": false, "error": error, "warnings": warnings })
     };
     let apply = match parse_apply(request) {
         Ok(apply) => apply,
@@ -135,7 +163,7 @@ fn handle_apply(engine: &mut Engine, id: &Value, request: &Map<String, Value>, t
     let outcome = engine.apply(&apply, trace);
     match outcome.result {
         Ok(done) => json!({ "id": id, "ok": true, "produced": done.produced, "updated": done.updated, "removed": done.removed,
-                            "state": done.state, "open": done.open, "proved": done.proved,
+                            "state": done.state, "open": done.open, "unbound": done.unbound, "proved": done.proved,
                             "error": null, "warnings": outcome.warnings }),
         Err(error) => rejected(error, still_open, outcome.warnings),
     }

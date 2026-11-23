@@ -1,7 +1,5 @@
 use metamath_rs::as_str;
-use metamath_rs::formula::Substitutions;
-use metamath_rs::Formula;
-use crate::lang::DisplayPair;
+use crate::lang::{instance_of, DisplayPair, Instance, Term, VarMap};
 use crate::lang::FormulaExpression;
 use crate::lang::TacticsExpression;
 use crate::context::Context;
@@ -23,38 +21,39 @@ trait FilterFind {
 impl dyn FilterFind {
     fn find(&self, context: &mut Context, tactics1: &TacticsExpression, formula: &FormulaExpression, tactics2: &TacticsExpression) -> TacticsResult<Proved> {
         let target = formula.evaluate(context)?.substitute(context.variables());
-        context.enter(format_args!("Find {}", DisplayPair(&target, &context.db)));
-        for (label, formula) in context.clone().hypotheses().iter() {
-            context.message(format_args!("Trying {}", DisplayPair(formula, &context.db)));
-            if let Ok(step) = self.check_match(context, &target, &*formula, tactics2, |_subst| {
-                Ok((ProofStep::hyp(*label, context.term_of(formula)), context.subst().clone()))
+        context.enter(format_args!("Find {}", context.show(&target)));
+        for (label, hyp) in context.clone().hypotheses().iter() {
+            let hyp = context.instantiate(hyp);
+            context.message(format_args!("Trying {}", context.show(&hyp)));
+            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
+                Ok((ProofStep::hyp(*label, hyp.clone()), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched hypothesis {}", DisplayPair(formula, &context.db)));
+                context.exit(format_args!("Matched hypothesis {}", context.show(&hyp)));
                 return Ok(step);
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
-            let hyp = context.formula_of(&context.instantiate(hyp))?;
-            context.message(format_args!("Trying {}", DisplayPair(&hyp, &context.db)));
-            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_subst| {
+            let hyp = context.instantiate(hyp);
+            context.message(format_args!("Trying {}", context.show(&hyp)));
+            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
                 Ok((step.clone(), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched subgoal {}", DisplayPair(&hyp, &context.db)));
+                context.exit(format_args!("Matched subgoal {}", context.show(&hyp)));
                 return Ok(step);
             }
         }
-        for (label, formula, hyps) in context.clone().statements(|is_axiom, label| self.filter(is_axiom, label)) {
-            if let Ok(step) = self.check_match(context, &target, &formula, &tactics2,|subst| {
+        for (label, _, _) in context.clone().statements(|is_axiom, label| self.filter(is_axiom, label)) {
+            let Some((statement, hyps)) = context.statement_terms(label) else { continue };
+            if let Ok(step) = self.check_match(context, &target, &statement, &tactics2, |map| {
                 context.message(format_args!("Found match with {}", DisplayPair(&label, &context.db)));
-                // A citation violating a `$d` fails now, so that the next statement is tried.
-                context.db.check_distinct(context.theorem(), label, subst, context.variables(), &mut BTreeSet::new())?;
-                // context.message(format_args!("  subst:{}", DisplayPair(subst, &context.db)));
+                let checked: Instance = instance_of(map).into_iter().map(|(l, t)| (l, t.substitute(context.variables()))).collect();
+                context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
                 let mut substeps = vec![];
                 let mut failed = false;
                 let mut known = context.subst().clone();
-                for (_hyp_label, hyp_formula) in hyps.iter() {
-                    let sub_goal = hyp_formula.substitute(&subst);
-                    let mut sub_context = context.with_subst(known.clone()).with_goal_formula(sub_goal).with_variables(&subst);
+                for (_hyp_label, hypothesis) in hyps.iter() {
+                    let sub_goal = hypothesis.substitute(map).rigid();
+                    let mut sub_context = context.with_goal_in(sub_goal, known.clone()).with_variables(map);
                     if let Ok((sub_step, next)) = tactics1.execute(&mut sub_context) {
                         substeps.push(sub_step);
                         known = next;
@@ -64,20 +63,17 @@ impl dyn FilterFind {
                 }
                 if failed { return Err(TacticsError::NoMatchFound); };
                 context.message("Unification success");
-                let subgoal = formula.substitute(&subst);
-                context.message(format_args!("  subgoal = {}", DisplayPair(&subgoal, &context.db)));
-                let mut subgoal_subst = Substitutions::new();
-                subgoal.unify(&formula, &mut subgoal_subst)?;
-                context.db.check_distinct(context.theorem(), label, &subgoal_subst, context.variables(), &mut BTreeSet::new())?;
-                Ok((
-                    ProofStep::apply(
-                        label,
-                        substeps.into_boxed_slice(),
-                        context.term_of(&subgoal),
-                        Box::new(subgoal_subst.clone()),
-                    ),
-                    known,
-                ))
+                let subgoal = statement.substitute(map).rigid();
+                context.message(format_args!("  subgoal = {}", context.show(&subgoal)));
+                // The instance of the statement which gives the subgoal.
+                let mut subgoal_map = VarMap::new();
+                if !subgoal.match_model(&statement, &mut subgoal_map) {
+                    return Err(TacticsError::UnificationFailed);
+                }
+                let instance = instance_of(&subgoal_map);
+                let checked: Instance = instance.iter().map(|(l, t)| (*l, t.substitute(context.variables()))).collect();
+                context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
+                Ok((ProofStep::apply(label, substeps.into_boxed_slice(), subgoal, Box::new(instance)), known))
             }) {
                 context.exit("Find Successful!");
                 return Ok(step);
@@ -87,43 +83,32 @@ impl dyn FilterFind {
         Err(TacticsError::NoMatchFound)
     }
 
-    /// Unify the `target` with a database `formula`, in whichever direction applies.
-    ///
-    /// `a.unify(&b)` binds the variables of `b` (the model) to sub-formulas of `a`; the
-    /// variables of `a` are then treated as constants. Two situations occur in `find`:
-    ///  - the target is an instance of the statement (e.g. the goal `|- ( T. <-> ( ( ph -> ps ) -> ( ph -> ps ) ) )`
-    ///    for `df-tru`), so the *statement's* variables must be bound: `target.unify(formula)`.
-    ///    This was the case fixed by upstream 65b1343 (tirix/rumm#20), and is tried first.
-    ///  - the target contains metavariables (`&C3`) to be bound to parts of the statement:
-    ///    `formula.unify(target)`, which was the only order before 65b1343. As this treats every
-    ///    target variable, metavariable or not, as bindable, the result is only accepted if
-    ///    instantiating the target with it really gives the statement.
-    fn unify_either_way(target: &Formula, formula: &Formula) -> std::result::Result<Substitutions, TacticsError> {
-        let mut subst = Substitutions::new();
-        if target.unify(formula, &mut subst).is_ok() {
-            return Ok(subst);
+    /// Matches the target with the statement, as `Formula::unify` either way: the variables of
+    /// the statement bound to the parts of the target, else those of the target bound to the
+    /// parts of the statement, as long as the target then is the statement.
+    fn unify_either_way(target: &Term, statement: &Term) -> std::result::Result<VarMap, TacticsError> {
+        let mut map = VarMap::new();
+        if target.match_model(statement, &mut map) {
+            return Ok(map);
         }
-        let mut subst = Substitutions::new();
-        formula.unify(target, &mut subst)?;
-        if target.substitute(&subst) == *formula {
-            Ok(subst)
+        let mut map = VarMap::new();
+        if statement.match_model(target, &mut map) && target.substitute(&map).same(statement) {
+            Ok(map)
         } else {
             Err(TacticsError::UnificationFailed)
         }
     }
 
-    fn check_match<F>(&self, context: &Context, target: &Formula, formula: &Formula, tactics2: &TacticsExpression, make_proof_step: F) -> TacticsResult<Proved>
-        where F: Fn(&Box<Substitutions>) -> TacticsResult<Proved> {
-        let subst = Self::unify_either_way(target, formula)?;
-        let (step1, subst1) = make_proof_step(&Box::new(subst.clone()))?;
-        let mut context2 = context.with_variables(&subst).with_subst(subst1);
+    fn check_match<F>(&self, context: &Context, target: &Term, statement: &Term, tactics2: &TacticsExpression, make_proof_step: F) -> TacticsResult<Proved>
+        where F: Fn(&VarMap) -> TacticsResult<Proved> {
+        let map = Self::unify_either_way(target, statement)?;
+        let (step1, subst1) = make_proof_step(&map)?;
+        let mut context2 = context.with_variables(&map).with_subst(subst1);
         context2.add_subgoal(step1.result().clone(), step1);
         Ok(tactics2.execute(&mut context2)?)
     }
 }
 
-/// A tactics which finds a theorem in the whole statement list to prove the goal.
-///
 pub struct Find {
     tactics1: TacticsExpression,
     formula: FormulaExpression,

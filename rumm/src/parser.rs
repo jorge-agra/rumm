@@ -4,10 +4,7 @@ use crate::lang::*;
 use crate::script::Script;
 use crate::tactics::*;
 use logos::{Lexer, Logos};
-use metamath_rs::diag::StmtParseError;
-use metamath_rs::{Formula, Span, Symbol};
 use metamath_rs::Label;
-use metamath_rs::grammar::FormulaToken;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::ops::ControlFlow;
@@ -131,7 +128,7 @@ pub enum OptionalTactics {
 }
 
 pub enum FormulaOrSubstitutionListId {
-    Formula(Formula),
+    Formula(Term),
     SubstitutionListIdentifier(String),
 }
 
@@ -151,6 +148,8 @@ pub struct Parser<'a> {
     ignore_load: bool,
     /// What the parser noticed without failing, e.g. a skipped `load`.
     pub warnings: Vec<String>,
+    /// The highest index of each work variable letter the text uses (`&W3`).
+    pub highest: std::collections::BTreeMap<char, usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -160,9 +159,9 @@ impl<'a> Parser<'a> {
     // }
 
     pub fn from_str(filename: String, str: &'a str) -> Self {
-        let mut db = Db::default();
+        let db = Db::default();
         // The metavariables the script uses are declared when it loads its database.
-        let _ = db.require_metavariables(&scan_metavariables(str));
+        let highest = scan_metavariables(str);
         Parser {
             filename,
             lexer: Token::lexer(str),
@@ -171,14 +170,15 @@ impl<'a> Parser<'a> {
             debug: true,
             ignore_load: false,
             warnings: Vec::new(),
+            highest,
         }
     }
 
     /// A parser over a database which is already loaded (and stays so): the metavariables
     /// the text uses are declared in it, and a `load` directive is skipped with a warning
     /// when `ignore_load` is set.
-    pub fn with_db(filename: String, str: &'a str, mut db: Db, ignore_load: bool) -> Result<Self> {
-        db.require_metavariables(&scan_metavariables(str))?;
+    pub fn with_db(filename: String, str: &'a str, db: Db, ignore_load: bool) -> Result<Self> {
+        let highest = scan_metavariables(str);
         Ok(Parser {
             filename,
             lexer: Token::lexer(str),
@@ -187,6 +187,7 @@ impl<'a> Parser<'a> {
             debug: true,
             ignore_load,
             warnings: Vec::new(),
+            highest,
         })
     }
 
@@ -222,15 +223,6 @@ impl<'a> Parser<'a> {
             .ok_or(Error::UnknownLabel{
                 location: self.location(), 
                 label: name,
-            }.into()
-        )
-    }
-
-    fn get_symbol(&self, name: String) -> Result<Symbol> {
-        self.db.get_symbol(name.clone())
-            .ok_or(Error::UnknownSymbol{
-                location: self.location(), 
-                symbol: name,
             }.into()
         )
     }
@@ -358,7 +350,38 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn parse_formula(&mut self) -> Result<Formula> {
+    /// A formula of the script (after its opening `$`), as a term: its variables are
+    /// constants, its `&W1`... work variables (by the letter table of the database). A name
+    /// whose letter has no typecode is an unknown symbol.
+    pub fn parse_mm_term(&mut self) -> Result<Term> {
+        let letters = self.db.letters();
+        let mut mmlex = self.lexer.to_owned().morph();
+        let mut names: Vec<String> = Vec::new();
+        for t in &mut mmlex {
+            match t {
+                MMToken::Token(name) | MMToken::Variable(name) => {
+                    if work_of_name(&letters, &name).is_none() {
+                        if self.db.get_symbol(name.clone()).is_none() {
+                            self.lexer = mmlex.morph();
+                            return Err(Error::UnknownSymbol { location: self.location(), symbol: name }.into());
+                        }
+                    }
+                    names.push(name);
+                }
+                MMToken::End => break,
+                MMToken::LexerError => {
+                    self.lexer = mmlex.morph();
+                    return Err(Error::MMLexerError { location: self.location() }.into());
+                }
+            }
+        }
+        self.lexer = mmlex.morph();
+        let database = self.db.database();
+        parse_term(&database, &names.join(" "), &|name| work_of_name(&letters, name), false)
+            .map_err(|diag| Error::DBParseError { error: diag, location: self.location() }.into())
+    }
+
+    pub fn parse_formula(&mut self) -> Result<Term> {
         match self.parse_optional_formula() {
             Ok(Some(formula)) => Ok(formula),
             Ok(None) => Err(self.parse_error(
@@ -369,11 +392,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn parse_optional_formula(&mut self) -> Result<Option<Formula>> {
+    pub fn parse_optional_formula(&mut self) -> Result<Option<Term>> {
         match self.next_token() {
             Some(Token::CurlyBracketClose) => Ok(None),
             Some(Token::FormulaStart) => {
-                Ok(Some(self.parse_mm_formula()?))
+                Ok(Some(self.parse_mm_term()?))
             }
             Some(token) => Err(self.parse_error(
                 "A formula, within dollar signs '$ ... $'.",
@@ -387,7 +410,7 @@ impl<'a> Parser<'a> {
 
     pub fn parse_formula_or_substvar(&mut self) -> Result<FormulaOrSubstitutionListId> {
         match self.next_token() {
-            Some(Token::FormulaStart) => Ok(FormulaOrSubstitutionListId::Formula(self.parse_mm_formula()?)),
+            Some(Token::FormulaStart) => Ok(FormulaOrSubstitutionListId::Formula(self.parse_mm_term()?)),
             Some(Token::SubstitutionListIdentifier(id)) => Ok(FormulaOrSubstitutionListId::SubstitutionListIdentifier(id)),
             Some(token) => Err(self.parse_error(
                 "A formula, within dollar signs '$ ... $', or a substitution list identifier, starting with a star '*'",
@@ -397,31 +420,6 @@ impl<'a> Parser<'a> {
                 "A formula, within dollar signs '$ ... $', or a substitution list identifier, starting with a star '*'",
             )),
         }
-    }
-
-    pub fn parse_mm_formula(&mut self) -> Result<Formula> {
-        let mut mmlex = self.lexer.to_owned().morph();
-        let mut symbols: Vec<std::result::Result<FormulaToken, StmtParseError>> = Vec::new();
-        for t in &mut mmlex {
-            let lspan = self.lexer.span();
-            let span = Span::new(lspan.start, lspan.end);
-            match t {
-                MMToken::Token(name) => {
-                    symbols.push(Ok(FormulaToken { symbol: self.get_symbol(name)?, span }));
-                }
-                MMToken::Variable(name) => {
-                    symbols.push(Ok(FormulaToken { symbol: self.get_symbol(name)?, span }));
-                }
-                MMToken::End => {
-                    break;
-                }
-                MMToken::LexerError => {
-                    return Err(Error::MMLexerError{ location: self.location() }.into());
-                }
-            }
-        }
-        self.lexer = mmlex.morph();
-        self.db.parse_formula(symbols).map_err(|diag| Error::DBParseError{ error: diag, location: self.location() }.into())
     }
 
     pub fn parse_formula_expression(&mut self) -> Result<FormulaExpression> {
@@ -468,7 +466,7 @@ impl<'a> Parser<'a> {
                 Some(token) => Err(self.parse_error("A tactics name", token)),
                 None => Err(self.unexpected_end_of_file("A tactics name")),
             },
-            Some(Token::FormulaStart) => Ok(Some(Expression::Formula(FormulaExpression::Formula(self.parse_mm_formula()?)))),
+            Some(Token::FormulaStart) => Ok(Some(Expression::Formula(FormulaExpression::Formula(self.parse_mm_term()?)))),
             Some(Token::WithKeyword) => Ok(Some(Expression::SubstitutionList(SubstitutionListExpression::parse(self)?))),
             Some(Token::CurlyBracketClose) => Ok(None),
             Some(token) => Err(self.parse_error(
@@ -526,6 +524,7 @@ impl<'a> Parser<'a> {
             proof_definitions,
         );
         script.warnings = self.warnings.clone();
+        script.highest = self.highest.clone();
         Ok(script)
     }
 

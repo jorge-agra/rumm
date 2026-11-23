@@ -14,7 +14,7 @@ pub mod serve;
 pub mod stepwise;
 pub mod tactics;
 
-pub use context::{TraceSink, DEFAULT_MAX_DEPTH};
+pub use context::{RunOptions, TraceSink, DEFAULT_MAX_DEPTH};
 pub use script::{Failure, Proof, ProofLine, Script};
 
 use error::Result;
@@ -22,7 +22,6 @@ use lang::{Db, TacticsExpression};
 use metamath_rs::Label;
 use parser::{Parse, Parser};
 use std::fs;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Stack size of the thread which proves. Tactics nest as deep as the depth budget allows,
 /// and each level uses several Rust stack frames.
@@ -46,6 +45,8 @@ pub struct ProveRequest {
     pub tactic: Option<String>,
     /// Overrides the engine's depth budget for this request.
     pub max_depth: Option<usize>,
+    /// `fill_setvars`, `adopt_dv` (and `cite_later`) of the request.
+    pub options: RunOptions,
 }
 
 /// What came of a [`ProveRequest`].
@@ -73,6 +74,16 @@ impl Engine {
         Ok(Engine { db, loads: 1, max_depth: DEFAULT_MAX_DEPTH })
     }
 
+    /// How many times the database was parsed (once: nothing is declared in it afterwards).
+    pub fn parses(&self) -> usize {
+        self.db.parses()
+    }
+
+    /// How many symbols and labels the database has (nothing is added to it by a run).
+    pub fn database_sizes(&self) -> (usize, usize) {
+        self.db.sizes()
+    }
+
     /// How many times this engine loaded a database.
     pub fn loads(&self) -> usize {
         self.loads
@@ -82,8 +93,7 @@ impl Engine {
     /// proving is a failure of kind `panic`.
     pub fn prove(&mut self, request: &ProveRequest, trace: Option<TraceSink>) -> ProveOutcome {
         let mut warnings = Vec::new();
-        let proof = catch_unwind(AssertUnwindSafe(|| self.try_prove(request, trace, &mut warnings)))
-            .unwrap_or_else(|panic| Err(Failure::from_panic(panic)));
+        let proof = self.try_prove(request, trace, &mut warnings);
         ProveOutcome { proof, warnings }
     }
 
@@ -93,7 +103,10 @@ impl Engine {
         trace: Option<TraceSink>,
         warnings: &mut Vec<String>,
     ) -> std::result::Result<Proof, Failure> {
-        let script = self.load_script(&request.library, warnings)?;
+        let mut script = self.load_script(&request.library, warnings)?;
+        script.cite_later = request.options.cite_later;
+        script.fill_setvars = request.options.fill_setvars;
+        script.adopt_dv = request.options.adopt_dv;
         let theorem: Label = self
             .db
             .get_theorem_label(request.theorem.clone())
@@ -114,6 +127,11 @@ impl Engine {
     /// Reads a library: its tactics definitions and proof lines (its `load` is ignored, with a
     /// warning).
     pub(crate) fn load_script(&self, library: &Library, warnings: &mut Vec<String>) -> std::result::Result<Script, Failure> {
+        self.load_script_on(&self.db, library, warnings)
+    }
+
+    /// Reads a library over `db` (the engine's database, maybe with another letter table).
+    pub(crate) fn load_script_on(&self, db: &Db, library: &Library, warnings: &mut Vec<String>) -> std::result::Result<Script, Failure> {
         let (name, text) = match library {
             Library::Path(path) => {
                 let text = fs::read_to_string(path)
@@ -122,7 +140,7 @@ impl Engine {
             }
             Library::Text(text) => ("<library_text>".to_string(), text.clone()),
         };
-        let mut parser = Parser::with_db(name, &text, self.db.clone(), true)
+        let mut parser = Parser::with_db(name, &text, db.clone(), true)
             .map_err(|e| Failure::new("library-parse", e.describe()))?;
         let script = Script::parse(&mut parser).map_err(|e| Failure::new("library-parse", e.describe()))?;
         warnings.extend(parser.warnings.iter().cloned());
@@ -131,7 +149,12 @@ impl Engine {
 
     /// Reads a tactics expression.
     pub(crate) fn parse_tactic(&self, text: &str) -> std::result::Result<TacticsExpression, Failure> {
-        let mut parser = Parser::with_db("<tactic>".to_string(), text, self.db.clone(), true)
+        self.parse_tactic_on(&self.db, text)
+    }
+
+    /// Reads a tactics expression over `db`.
+    pub(crate) fn parse_tactic_on(&self, db: &Db, text: &str) -> std::result::Result<TacticsExpression, Failure> {
+        let mut parser = Parser::with_db("<tactic>".to_string(), text, db.clone(), true)
             .map_err(|e| Failure::new("tactic-parse", e.describe()))?;
         parser.parse_tactics().map_err(|e| Failure::new("tactic-parse", e.describe()))
     }
