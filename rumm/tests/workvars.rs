@@ -221,3 +221,21 @@ fn letters_and_sizes_on_setmm() {
     assert_eq!(session.engine.database_sizes(), sizes);
     assert_eq!(session.engine.parses(), 1);
 }
+
+/// `subgoal` passes what its first tactic bound to its second (0601ab): `!` binds `&W1` to `ps`
+/// proving the subgoal `( ph -> &W1 )`, so the second tactic's `( &W1 -> ch )` is `( ps -> ch )`,
+/// the third hypothesis, not the second (`( th -> ch )`, which an unbound `&W1` would match first).
+#[test]
+fn a_subgoal_passes_its_bindings_to_the_rest_of_the_proof() {
+    let mut session = Session::on("step.mm");
+    let state = json!({ "theorem": null, "dv": [], "steps": [
+        step("h1", "|- ( ph -> ps )", None, &[]),
+        step("h2", "|- ( th -> ch )", None, &[]),
+        step("h3", "|- ( ps -> ch )", None, &[]),
+        step("qed", "|- ( ph -> ch )", None, &[]),
+    ] });
+    let r = session.apply(&state, "qed", "{ subgoal ! $ ( ph -> &W1 ) $ { apply ~syl ! ! with ~wps $ &W1 $ } }");
+    ok(&r);
+    assert_eq!(step_of(&r["state"], "qed")["hyps"], json!(["1", "3"]), "{}", r);
+    assert_eq!(r["proved"], json!(true), "{}", r);
+}

@@ -79,15 +79,6 @@ impl Subst {
         None
     }
 
-    /// The bindings of this value, numbering its fresh work variables after those of `later`
-    /// too (so that both can be used together without sharing an id).
-    pub fn renumbered_after(&self, later: &Subst) -> Self {
-        Self {
-            bindings: self.bindings.clone(),
-            next: self.next.max(later.next),
-        }
-    }
-
     /// The work bindings this value has on top of `base`, which it extends, oldest first.
     pub fn work_bindings_since(&self, base: &Subst) -> Vec<(u32, Term)> {
         let stop = base.bindings.as_ref().map(Arc::as_ptr);

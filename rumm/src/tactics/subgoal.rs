@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::lang::{Db, Display};
 use crate::parser::{Parse, Parser};
 use crate::tactics::Tactics;
-use crate::lang::{unify, Term};
+
 use crate::tactics::{Proved, TacticsResult};
 use core::fmt::Formatter;
 
@@ -56,24 +56,13 @@ impl Tactics for Subgoal {
         let mut context1 = context.with_goal(subgoal.clone());
         match self.tactics1.execute(&mut context1) {
             Ok((step1, subst1)) => {
-                // The second tactics doesn't see what the first bound (0601ab changes that),
-                // but numbers its fresh work variables after the first's.
-                let before = context.subst().clone();
+                // The rest of the proof runs under what proving the subgoal bound: a work variable
+                // fixed there is bound in the goal and in the subgoal `!` may cite.
                 context.add_subgoal(subgoal, step1);
-                let mut context2 = context.with_subst(before.renumbered_after(&subst1));
+                let mut context2 = context.with_subst(subst1);
                 let res = self.tactics2.execute(&mut context2);
                 context.exit("Subgoal complete");
-                // What the first bound still holds for its proof step, where the second's
-                // bindings allow it.
-                res.map(|(step, mut subst)| {
-                    for (id, term) in subst1.work_bindings_since(&before) {
-                        let work = Term::Work { id, typecode: context.conversions().typecode(&term) };
-                        if let Ok(next) = unify(&work, &term, &subst, context.conversions()) {
-                            subst = next;
-                        }
-                    }
-                    (step, subst)
-                })
+                res
             },
             Err(e) => {
                 context.exit("-- Subgoal failed --");
