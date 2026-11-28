@@ -45,7 +45,7 @@ impl Tactics for UseScriptTactics {
         if let Some(tactics_definition) = context.clone().get_tactics_definition(self.name.clone())
         {
             let mut sub_context = context.without_variables();
-            tactics_definition.add_variables(&mut sub_context, &self.parameters)?;
+            tactics_definition.add_variables(context, &mut sub_context, &self.parameters)?;
             let res = tactics_definition.execute(&mut sub_context);
             context.exit(format_args!("{} complete", self.name));
             res

@@ -245,16 +245,28 @@ impl Db {
         }
     }
 
-    /// The `$f` labels of a typecode, in database order.
+    /// The variables of a typecode, one `$f` label each, in database order: a variable which
+    /// has several `$f` (set.mm's `vx.wal`, `vx.cv`, ..., then the global `vx`) is given by its
+    /// last one, the global one when there is one, which is the one the grammar writes.
     pub fn floating_of_typecode(&self, typecode: TypeCode) -> Vec<Label> {
         let database = self.intern.borrow();
         let nset = database.name_result();
-        database
-            .statements()
-            .filter(|s| s.statement_type() == StatementType::Floating)
-            .filter(|s| nset.lookup_symbol(s.math_at(0).slice).map(|sym| sym.atom) == Some(typecode))
-            .filter_map(|s| nset.lookup_label(s.label()).map(|l| l.atom))
-            .collect()
+        let mut by_name: Vec<(String, Label)> = Vec::new();
+        for s in database.statements().filter(|s| s.statement_type() == StatementType::Floating) {
+            if nset.lookup_symbol(s.math_at(0).slice).map(|sym| sym.atom) != Some(typecode) {
+                continue;
+            }
+            let Some(label) = nset.lookup_label(s.label()).map(|l| l.atom) else { continue };
+            let name = as_str(s.math_at(1).slice).to_string();
+            by_name.retain(|(known, _)| *known != name);
+            by_name.push((name, label));
+        }
+        by_name.into_iter().map(|(_, label)| label).collect()
+    }
+
+    /// The name of the variable of the `$f` hypothesis `label` (`x` for `vx` and `vx.wal`).
+    pub fn floating_variable_name(&self, label: Label) -> Option<String> {
+        Self::variable_name(&self.intern.borrow(), label)
     }
 
     /// The `$f` labels of a statement's frame, which key its substitutions, in order.
@@ -518,7 +530,8 @@ impl Db {
             for &a in &vars_i {
                 for &b in &vars_j {
                     let (na, nb) = (name(a), name(b));
-                    if a == b {
+                    // By name: a variable may be held by two of its `$f` (`vx.wal` and `vx`).
+                    if a == b || na == nb {
                         return Err(TacticsError::DistinctVariable(format!(
                             "{} requires {} and {} to be disjoint, but both contain {}",
                             cited_name, name(*li), name(*lj), na

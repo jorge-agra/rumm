@@ -6,8 +6,30 @@ Keeps every statement of set.mm up to the end of LABEL's $p, then of the rest on
 declarations and syntax ($c $v $f, the $a which are not of |-, the ${ $} scopes), which
 metamath-knife's grammar needs: set.mm declares some variables globally only later, and its
 `$j type_conversions` hint (setvar as class) comes much later. Comments are dropped, except the
-$j ones (grammar hints)."""
+$j ones (grammar hints). A scope left empty (all its statements dropped) is dropped too.
+
+    python3 cut_setmm.py --prune <file.mm>
+
+Drops the empty scopes of a cut database in place."""
 import re, sys
+
+def prune(lines):
+    """`lines` without the scopes holding nothing (`${` then `$}`, nested ones included)."""
+    kept = []
+    for line in lines:
+        if line.strip() == '$}' and kept and kept[-1].strip() == '${':
+            kept.pop()
+        else:
+            kept.append(line)
+    return kept
+
+if sys.argv[1] == '--prune':
+    path = sys.argv[2]
+    lines = open(path, encoding='utf8').read().splitlines(keepends=True)
+    pruned = prune(lines)
+    open(path, 'w', encoding='utf8').write(''.join(pruned))
+    print('dropped', (len(lines) - len(pruned)) // 2, 'empty scopes')
+    sys.exit()
 
 src, label, dst = sys.argv[1:]
 txt = open(src, encoding='utf8').read()
@@ -45,5 +67,5 @@ while True:
         continue
     lab = t
 assert after, label + ' not found'
-open(dst, 'w', encoding='utf8').write(''.join(out))
+open(dst, 'w', encoding='utf8').write(''.join(prune(out)))
 print('kept', kept, 'statements, dropped', dropped)

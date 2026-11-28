@@ -25,13 +25,15 @@ load <filename>
 
 ## Metavariables
 
-For practical purposes, it's convenient to make a distinction between formulas that contain metavariables and the ones that don't. A metavariable in Rumm is written `&` followed by an uppercase letter and a number: `&W1`, `&C12`, `&S3`.
+A metavariable stands for a formula that is not known yet. It is written `&`, an uppercase letter and a number: `&W1`, `&C12`, `&S3`.
 
-**Nothing declares them.** The database loaded by a script is a plain one, loaded as it is: metavariables (work variables) live only in rumm's own terms, never in the database. Every symbol of two or more characters starting with `&` is reserved for them: a database which declares one (`$v &W1 $.`, `$c &foo $.`, as upstream rumm's `examples.mm` does) is refused at load with one error naming it. The bare `&`, a constant of set.mm, is allowed.
+Metavariables are not declared in the database: Rumm handles them itself and loads the database unchanged. For that reason a database may not declare a symbol of two or more characters starting with `&` (such as `$v &W1 $.`), and Rumm refuses to load one that does. The single `&`, a constant of set.mm, is fine.
 
-- **The letter gives the typecode**, derived from the database the way MMX derives its work variables: the typecodes having a `$f`, in order of their first `$f`, each take the first letter of their name (uppercased, A-Z only) not already taken, else the first free letter. On set.mm this gives `&W` for `wff`, `&S` for `setvar` and `&C` for `class` (on a Peano-style database with `wff`, `term` and `var`, `&W`, `&T` and `&V`). The typecode is enforced: binding a class metavariable to a wff, for instance as the value of a `with` substitution, fails with a `WrongTypecode` tactic error. A letter that maps to no typecode is an unknown symbol.
-- **There is no limit**: a run creates as many work variables as it needs, and the database is parsed once. The work variables a run creates are named only when its result is written out, with the next indices after the highest each letter has in the script (and, for a stepwise request, the state and the tactic).
-- **A metavariable never reaches a finished proof.** A proof which still contains one, in a step or in the substitution of a citation, is not complete: it is reported as `Failure: UnresolvedMetavariables("&C2")` naming them, and nothing is exported. A metavariable bound by a `match` or `find` is substituted before that, so the proof is fine. (This also covers the `$d` pairs holding a metavariable, which can only be checked once it is bound.)
+The letter gives the type. Rumm takes the typecodes that have a `$f`, in the order they first appear, and gives each one the first letter of its name that is still free (or any free letter if none is). With set.mm this gives `&W` for `wff`, `&S` for `setvar` and `&C` for `class`; a database with the typecodes `wff`, `term` and `var` would get `&W`, `&T` and `&V`. This is the scheme MMX uses for its work variables. Types are checked: giving a wff to a class metavariable, in a `with` substitution for example, fails with `WrongTypecode`. A letter that matches no typecode is an unknown symbol.
+
+There is no fixed supply of metavariables. When a tactics needs a new one, for example for a variable that `apply` cannot determine, Rumm creates it. New metavariables get their numbers only when the result is printed, starting after the highest number the script already uses for that letter.
+
+A finished proof cannot contain metavariables. If any are left, in a step or in a substitution, the proof fails with `UnresolvedMetavariables` naming them (`Failure: UnresolvedMetavariables("&C2")`) and nothing is exported. Metavariables bound by `match` or `find` are replaced by their values before this check. A `$d` condition involving a metavariable is checked once the metavariable is bound.
 
 ## Tactics
 
@@ -50,17 +52,17 @@ This is the simplest possible tactics: it attempts to match the goal with one of
 
 ### **The `?` built-in tactics**
 
-This is only a dummy proof placeholder. In a batch run it always fails, but allows to build a syntactically correct Rumm file where a tactics is needed. Its syntax is a single question mark sign, `?`.
+This is a placeholder for a proof that is not written yet. In a normal run it always fails, but it lets you write a syntactically correct Rumm file where a tactics is needed. Its syntax is a single question mark sign, `?`.
 
-In a [stepwise request](#stepwise-requests) (`apply`, see `PROTOCOL.md`) it does not fail: the goal becomes an **open goal** of the returned proof state.
+In a [stepwise request](#stepwise-requests) it does not fail: the goal is left open in the returned proof state.
 
 ---
 
 ### **The `decide` built-in tactics**
 
-`{ decide ring-eval simp }` leaves the goal to *deciders*, which are named. The names are free text (identifiers, possibly none); rumm does not know what they mean. In a stepwise request the goal is returned as an open goal tagged with the names (`"deciders": ["ring-eval", "simp"]`), and the caller hands it to whoever decides. It is the stage one of deciders: rumm never calls one.
+`{ decide ring-eval simp }` hands the goal over to external *deciders*, identified by name. The names are free identifiers (there may be none) and mean nothing to Rumm, which never runs a decider itself. In a stepwise request the goal is returned as an open goal carrying the names (`"deciders": ["ring-eval", "simp"]`), and it is up to the caller to pass it on.
 
-In a batch run nothing returns a state, so a proof with an open goal is not complete: it is reported as `Failure: OpenGoals(...)` naming the deciders. Inside `try` or `find` the tactics succeeds (it always does), so a `try` which should move on past it needs to be ordered after the alternatives that really prove the goal.
+A normal run has no proof state to return, so a proof that reaches `decide` is incomplete and fails with `OpenGoals`, naming the deciders. `decide` itself always succeeds, so inside `try` or `find` it should come after the alternatives that can actually prove the goal.
 
 ---
 
@@ -100,6 +102,7 @@ Rumm generally works top-down, i.e. one starts with a proof for the last step of
 The formula provided is the statement of the subgoal.
 The first tactics, listed before that formula, is applied to find a proof for that subgoal.
 The second tactics, listed after the formula, is applied to find a proof for the final goal, whereas the formula is a known true statement, and can be found e.g. using the `!` tactics.
+Metavariables bound while proving the subgoal stay bound in the second tactics.
 
 ---
 
@@ -146,7 +149,7 @@ proof ~alinexa
 ```
 The example above provides a tactics-based proof of [~alinexa](https://us.metamath.org/mpeuni/alinexa.html). The goal matches with the provided formula pattern `$ ( A. x &W1 <-> -. E. x &W2 ) $`, therefore the metavariable `&W1` holds the wff formula `( ph -> -. ps )`, while `&W2` holds `( ph /\ ps )`. Since `~bitri`'s final statement does not include the wff variable `ps`, the expression carried by `&W2` is used by an apply tactics to provide a substitution for it.
 
-This mechanism is useful to imitate [mmj2](https://github.com/digama0/mmj2) work variables, which Rumm currently does not support. The main advantage of work variables is the ability to manipulate formulas without knowing their full extention during the proof process.
+This plays the role of [mmj2](https://github.com/digama0/mmj2) work variables: it lets you work with parts of a formula without writing them out in full.
 
 ---
 
@@ -159,7 +162,7 @@ This tactics finds in the loaded database a theorem matching the given formula t
 If a match with the given formula is found, the first tactics provided is used to find a proof for the theorem's hypotheses. Note that only one tactics is provided for all hypotheses.
 Then the second tactics is applied to prove the given formula itself.
 
-The formula is matched against each theorem's statement in either direction: the statement's variables may be bound to parts of the formula (the formula is an instance of the statement), or the formula's metavariables may be bound to parts of the statement. The first is tried first. The `finddf` tactics is the same, restricted to definitions (axioms labelled `df-...`).
+The formula can match a theorem in two ways: it may be an instance of the theorem's statement (the statement's variables are bound to parts of the formula), or the formula's metavariables may be bound to parts of the statement. The first way is tried first. `finddf` works the same way, but only looks at definitions (axioms whose label starts with `df-`).
 
 ---
 
@@ -191,6 +194,7 @@ This tactics allows to use a generic tactics script.
 { use <tactics name> <parameter> ... <parameter> }
 ```
 Each parameter is evaluated, and the tactics script is executed with additional context variables corresponding to each of the parameters.
+Parameters are evaluated where the `use` appears, so a metavariable bound there by `match` or `find` is passed by its value. For example, when proving `~abbi`, after `match goal $ ( A. x &W1 -> &C1 = &C2 ) $` the call `{ use foo $ &W1 $ }` passes `( ph <-> ps )` to `foo`. A tactics passed as a parameter also keeps the bindings of the place where it was written.
 The `<parameter>` tag represents either a formula `<formula>`, a theorem `<statement>`, a tactics `<tactics>` or a substitution list provided with the `with` keyword.
 
 In the example below, a tactics script named "example" is defined, taking one tactics parameter named `@T`.
@@ -240,28 +244,35 @@ The metavariable  `&W3` holds the formula `( ps -> th )`, derived from the `matc
 
 ## Stepwise requests
 
-Besides the batch run (`rumm file.rmm`), a caller who holds a *proof state* can ask rumm to apply one tactics to one of its open goals (`apply`, in `rumm serve`; the format is in `PROTOCOL.md`). The state is given in full and returned in full, rumm keeps nothing. Running the tactics is the same as in a batch run, with these differences, which apply to a stepwise request only:
+Besides a normal run (`rumm file.rmm`), Rumm can apply a single tactics to one open goal of a *proof state* supplied by the caller. This is the `apply` request of `rumm serve`, described in `PROTOCOL.md`. The caller sends the whole state and gets the whole new state back; Rumm keeps nothing between requests.
 
-- **`?` and `decide` leave open goals.** The tactics which fail still fail their branch, so `try`, `match` and `find` branch as before. A leaf which is `?` or `{ decide ... }` is not a failure: the goal becomes an open goal in the new state.
-- **Partial progress.** A tactics which gets as far as `?` or `decide` leaves keeps what it did before. `tactics half () { apply ~syl ? ? }` applied to `( ph -> ch )` cites `syl` and returns the two open goals `( ph -> &W1 )` and `( &W1 -> ch )`. A tactics which fails anywhere else returns nothing: the state is unchanged.
-- **A tactics argument left out is `?`.** `{ use name }` with fewer arguments than `name` declares behaves as if each tactics parameter left out (`@T`) were given as `?`: where the script reaches it, it leaves an open goal, and one it never reaches leaves nothing. `{ use definition }` is `{ use definition ? ? ? }`. In a batch run (and the `prove` request) a parameter left out stays unbound and fails where it is used, as before; parameters of other kinds left out stay unbound in both. More arguments than parameters is an error in both.
-- **Work variables** (in a batch run too, since 0601ac: there a work variable left unbound at the end fails the proof with `UnresolvedMetavariables`). What `apply ~syl` leaves undetermined (the `ps` of the example) is a fresh work variable, never a variable of the cited statement, which would read as the theorem's own. The goal may hold work variables itself: `apply` and `!` bind them when the statement or the hypothesis fixes them (`( ph -> &W1 )` with `apply ~id` binds `&W1` to `ph`), and the binding is applied to every step and open goal of the returned state, and to the subgoals after the one which bound it. A name in a `match` or `find` pattern is a pattern variable, bound for its arm only: a library's `&W1` there is not the state's.
-- **`find`, `finddf`, `findhyp` and `match` do not bind the work variables of the goal** (their metavariables are patterns, as in a batch run). Use `apply` and `!` to bind.
-- **Limits.** A goal closed by a hypothesis alone (`!` as the whole tactics) is not a step of its own: the steps which cited it cite the hypothesis. That is refused for the conclusion, which nothing cites. A `subgoal` passes the work variables bound in its first tactics to its second.
+Tactics run as in a normal run, with these differences:
+
+- `?` and `decide` leave the goal open instead of failing. Other failures still fail their branch, so `try`, `match` and `find` behave as usual.
+- Partial progress is kept. Given `tactics half () { apply ~syl ? ? }`, applying `half` to `( ph -> ch )` cites `syl` and returns two open goals, `( ph -> &W1 )` and `( &W1 -> ch )`. A tactics that fails for any other reason makes the request fail, and the state is unchanged.
+- Missing tactics arguments count as `?`. If `{ use name }` passes fewer arguments than `name` takes, each missing tactics parameter (`@T`) acts as `?`, so `{ use definition }` is the same as `{ use definition ? ? ? }`. A parameter that is never reached has no effect. In a normal run a missing parameter stays unbound and fails when it is used. Other kinds of parameters stay unbound in both cases, and too many arguments is always an error.
+- The goal may contain metavariables. `apply` and `!` bind them when the cited statement or hypothesis determines them: applying `~id` to `( ph -> &W1 )` binds `&W1` to `ph`, and the binding is applied to every step and open goal of the returned state. `find`, `finddf`, `findhyp` and `match` never bind the goal's metavariables. In their patterns a metavariable is local to the branch, so a library's `&W1` there is not the state's `&W1`.
+- A goal proved by a hypothesis alone (`!` as the whole tactics) does not get a step of its own: the steps that cited it cite the hypothesis instead. This is refused for the final goal, since nothing cites it.
 
 ## Depth limit
 
-Tactics may call each other recursively, and a script can make them cycle (`equality` calling `deduction` calling `equality`...). To end such a run with an error rather than a stack overflow, the nesting depth of tactics is limited. **The default limit is 100** (the stock `set.rmm` proofs nest about 20 deep), and the command line switch `--max-depth <N>` changes it. A tactics nested deeper than the limit fails, as any tactics would, with `DepthLimitExceeded`: `try` can move on to its next alternative, and otherwise the proof fails and the next proof of the script runs.
+Tactics can call each other recursively, and a script can make them loop (`equality` calling `deduction` calling `equality`, ...). To stop such a loop with an error instead of a stack overflow, Rumm limits how deeply tactics can nest. The default limit is 100 (the stock `set.rmm` proofs nest about 20 deep), and `--max-depth <N>` changes it. A tactics that goes deeper fails with `DepthLimitExceeded`, like any other failure: `try` moves on to its next alternative, and otherwise the proof fails and Rumm goes on to the next one.
 
-A proof may only cite statements which come before its theorem in the database, so that it verifies in place; `apply` of a later statement fails with `CitedAfterGoal`, and `find` doesn't see them. The command line switch `--cite-later` lifts this: each goal is proved as if it were a new theorem appended at the end of the database, and may cite every statement, including its own. Such proofs don't verify in place.
+## Options
 
-Two more switches change what a proof may be, as MMX's tactic options do (0601ad). With `--fill-setvars`, each setvar work variable a proof leaves unbound becomes a setvar of the database which the proof doesn't use (a fresh bound variable), in database order; a work variable of another typecode left unbound still fails the proof. With `--adopt-dv`, a `$d` a citation needs and the theorem doesn't declare is exported with the proof (`$d ph x`) instead of refusing it; a `$d` whose two sides share a variable is refused either way. The `prove` and `apply` requests take them as the fields `fill_setvars` and `adopt_dv` (and `cite_later`).
+By default a proof may only cite statements that come before its theorem in the database, so that it verifies in place. Applying a later statement fails with `CitedAfterGoal`, and `find` does not see later statements. `--cite-later` lifts this restriction: each theorem is proved as if it were added at the end of the database, so it may cite any statement, itself included. Such proofs do not verify in place.
 
-The command line prints the trace of each proof search, then its outcome and proof. The switch `--quiet` leaves out the trace: each proof prints only its `Proof for "<label>":` header, `Success` and the proof, or `Failure: ...`. On long scripts most of the time goes to the trace (the 786 proofs of mm-tactics' `solver3.rmm` print 75 MB of it).
+`--fill-setvars` replaces each setvar metavariable left unbound with a setvar that the proof does not already use, taken in database order. Metavariables of other types still make the proof fail.
+
+`--adopt-dv` accepts `$d` conditions that a cited theorem requires but the theorem being proved does not declare. Instead of failing, Rumm adds them to the exported proof (`$d ph x`). A `$d` whose two sides share a variable (as `$d x x` would) is still an error.
+
+These last two options correspond to MMX's `fillSetvars` and `adoptDv`. In `rumm serve`, the `prove` and `apply` requests accept all three as the fields `cite_later`, `fill_setvars` and `adopt_dv`.
+
+`--quiet` hides the trace of the proof search. For each proof Rumm then prints only the `Proof for "<label>":` line, followed by `Success` and the proof, or by `Failure: ...`. On long scripts printing the trace takes most of the time: the 786 proofs of mm-tactics' `solver3.rmm` produce about 75 MB of it.
 
 ## Failures
 
-A proof which cannot be built or written out is reported as `Failure` for that proof: an open goal (`OpenGoals`), a work variable left unbound (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation which lacks the substitution of one of its variables (`While building proof using ax-mp: No substitution for wph`). Nothing panics; the following proofs still run. Errors in loading the database or the script are reported with their diagnostic and file, and rumm exits with status 1.
+When a proof cannot be built or exported, Rumm reports `Failure` for that proof and moves on to the next one. Typical causes are an open goal (`OpenGoals`), an unbound metavariable (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation missing the substitution for one of its variables (`While building proof using ax-mp: No substitution for wph`). Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
 
 ## Theorems
 

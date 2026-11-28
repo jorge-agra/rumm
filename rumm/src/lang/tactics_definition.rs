@@ -1,5 +1,5 @@
 use crate::lang::Expression;
-use crate::tactics::{Skipped, Tactics, TacticsError};
+use crate::tactics::{Scoped, Skipped, Tactics, TacticsError};
 use crate::lang::TacticsExpression;
 use crate::context::Context;
 use crate::error::{Result, Error};
@@ -103,7 +103,12 @@ impl TacticsDefinition {
     /// unbound, so in a batch run it fails where it is used, but in a stepwise run (see
     /// `Context::stepwise`) a tactics parameter left out is bound to `?`, leaving an open goal
     /// where it is reached. Other kinds of parameters left out stay unbound in both.
-    pub fn add_variables(&self, context: &mut Context, parameters: &Vec<Expression>) -> TacticsResult<()> {
+    ///
+    /// The arguments are evaluated in `caller`, the context of the `use`: the work variables a
+    /// `match` or `find` bound there (`&W1`) are replaced by what they hold, in a formula, in
+    /// a substitution list and in a tactics (which runs with them in scope), before `context`,
+    /// the context of the called tactics, which has none of them, gets the values.
+    pub fn add_variables(&self, caller: &Context, context: &mut Context, parameters: &Vec<Expression>) -> TacticsResult<()> {
         if parameters.len() > self.parameter_definition.len() {
             Err(TacticsError::WrongParameterCount(self.parameter_definition.len(), parameters.len()))?
         }
@@ -117,10 +122,18 @@ impl TacticsDefinition {
         for (param, def) in parameters.iter().zip(self.parameter_definition.iter()) {
             // Set parameters as variables in the context...
             match (param, def) {
-                (Expression::Tactics(t), ParameterDefinition::Tactics(id)) => { context.add_tactics_variable(id.to_string(), t.evaluate(context)?); },
-                (Expression::Statement(l), ParameterDefinition::Theorem(id)) => { context.add_label_variable(id.to_string(), l.evaluate(context)?); },
-                (Expression::Formula(f), ParameterDefinition::Formula(id)) => { context.add_formula_variable(id.to_string(), f.evaluate(context)?); },
-                (Expression::SubstitutionList(l), ParameterDefinition::SubstitutionList(id)) => { context.add_substitution_variable(id.to_string(), l.evaluate(context)?); },
+                (Expression::Tactics(t), ParameterDefinition::Tactics(id)) => {
+                    let tactics = Scoped::wrap(t.evaluate(caller)?, caller.variables());
+                    context.add_tactics_variable(id.to_string(), tactics);
+                },
+                (Expression::Statement(l), ParameterDefinition::Theorem(id)) => { context.add_label_variable(id.to_string(), l.evaluate(caller)?); },
+                (Expression::Formula(f), ParameterDefinition::Formula(id)) => {
+                    context.add_formula_variable(id.to_string(), f.evaluate(caller)?.substitute(caller.variables()));
+                },
+                (Expression::SubstitutionList(l), ParameterDefinition::SubstitutionList(id)) => {
+                    let list = l.evaluate(caller)?.into_iter().map(|(var, term)| (var, term.substitute(caller.variables()))).collect();
+                    context.add_substitution_variable(id.to_string(), list);
+                },
                 _ => Err(TacticsError::WrongParameterCount(self.parameter_definition.len(), parameters.len()))?
             }
         }

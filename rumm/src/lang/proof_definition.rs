@@ -194,7 +194,8 @@ impl ProofStep {
     }
 
     /// Binds each setvar work variable left in the proof (or in `others`) to a distinct setvar
-    /// of the database which no term of the proof nor of `others` uses, in database order: a
+    /// of the database which no term of the proof nor of `others` uses (by name: whichever of
+    /// its `$f` a term holds), in database order: a
     /// fresh bound variable, as MMX's `fillSetvars`. Fails if none is left.
     pub fn fill_setvars(&self, db: &Db, others: &[Term], subst: &Subst) -> std::result::Result<Subst, TacticsError> {
         let Some(setvar) = db.get_symbol("setvar".to_string()) else { return Ok(subst.clone()) };
@@ -208,7 +209,12 @@ impl ProofStep {
             term.work_variables(&mut left);
             term.variables(&mut used);
         }
-        let mut pool = db.floating_of_typecode(setvar).into_iter().filter(|l| !used.contains(l));
+        // A variable is used whichever of its `$f` the terms hold: compared by name.
+        let used: Vec<String> = used.iter().filter_map(|l| db.floating_variable_name(*l)).collect();
+        let mut pool = db
+            .floating_of_typecode(setvar)
+            .into_iter()
+            .filter(|l| db.floating_variable_name(*l).map_or(false, |name| !used.contains(&name)));
         let mut filled = subst.clone();
         for (id, typecode) in left.into_iter().filter(|(_, tc)| *tc == setvar) {
             let label = pool.next().ok_or_else(|| {

@@ -459,6 +459,25 @@ fn fill_setvars_binds_a_leftover_setvar() {
     assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
 }
 
+/// `--fill-setvars` compares variables by name: set.mm's `x` has a local `$f` (`vx.wal`) before
+/// its global `vx`, and a setvar work variable kept apart from `x` by a `$d` used to be filled
+/// with `x` through it, giving `$d x x`. The `$d` check compares by name too.
+#[test]
+fn fill_setvars_skips_a_used_setvar_declared_twice() {
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "--adopt-dv", "fill_twice.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Success"], "{}", out);
+    assert!(out.lines().any(|l| l == "$d x y"), "{}", out);
+    assert!(!out.contains("$d x x"), "{}", out);
+}
+
+/// The arguments of a `use` hold what the work variables bound where it is written hold
+/// (tirix/rumm#13), for a formula and for a tactics.
+#[test]
+fn use_arguments_carry_the_bindings_of_the_caller() {
+    let out = stdout(&rumm(&fixtures(), &["use_args.rmm"]));
+    assert_eq!(outcomes(&out), vec!["Success", "Success"], "{}", out);
+}
+
 /// `--adopt-dv` (0601ad): a `$d` the proof needs and the theorem doesn't declare is exported
 /// instead of refused; a pair whose two sides share a variable is refused either way.
 #[test]

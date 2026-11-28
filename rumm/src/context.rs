@@ -259,6 +259,15 @@ impl<'a> Context {
         context
     }
 
+    /// The same context (same depth), with the bindings of `v` in scope too.
+    pub fn with_scope(&self, v: &VarMap) -> Self {
+        let mut context = self.clone();
+        for (var, term) in v {
+            context.variables.insert(*var, term.clone());
+        }
+        context
+    }
+
     pub fn without_variables(&self) -> Self {
         let mut context = self.deeper();
         context.variables = VarMap::default();

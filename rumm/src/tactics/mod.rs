@@ -10,6 +10,7 @@ mod r#try;
 mod find_hyp;
 mod find;
 mod use_script_tactics;
+mod scoped;
 
 use std::sync::Arc;
 pub use apply::Apply;
@@ -26,6 +27,7 @@ pub use find_hyp::FindHyp;
 pub use find::Find;
 pub use find::FindDf;
 pub use use_script_tactics::UseScriptTactics;
+pub use scoped::Scoped;
 
 use crate::context::Context;
 use crate::lang::Display;
