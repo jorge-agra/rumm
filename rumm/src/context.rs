@@ -37,6 +37,16 @@ struct Rejections {
     outcomes: Vec<Outcome>,
 }
 
+/// A goal a `usetag` is trying to prove, and those of the ones it is nested in.
+struct TagGoal {
+    tag: String,
+    /// The goal, its work variables numbered by order of occurrence.
+    goal: Term,
+    /// How many subgoals were known: a goal met again with more of them is worth another try.
+    known: usize,
+    outer: Option<Rc<TagGoal>>,
+}
+
 /// The hypotheses a proof may cite, by label, as terms.
 pub type TermHypotheses = Vec<(Label, Term)>;
 
@@ -141,6 +151,8 @@ pub struct Context {
     rejections: Option<Rc<Rejections>>,
     /// How many times an `apply` may still go back to an earlier hypothesis, in the whole run.
     retries: Rc<Cell<usize>>,
+    /// The goals of the `usetag` this context is in.
+    tag_goals: Option<Rc<TagGoal>>,
 }
 
 /// The options of a run which change what a proof may be (see `rumm.md`).
@@ -193,6 +205,7 @@ impl<'a> Context {
             adopt_dv: false,
             rejections: None,
             retries: Rc::new(Cell::new(MAX_RETRIES)),
+            tag_goals: None,
         }
     }
 
@@ -240,6 +253,38 @@ impl<'a> Context {
 
     pub fn get_tactics_definition(&self, name: String) -> Option<&TacticsDefinition> {
         self.tactics_definitions.get(name)
+    }
+
+    pub fn tactics_definitions(&self) -> &TacticsDict {
+        &self.tactics_definitions
+    }
+
+    /// This context, noting that `usetag tag` is trying its goal. `None` if it already is: the
+    /// goal is the same, up to the names of its work variables, as the one of an enclosing
+    /// `usetag` of the same tag, with nothing new to cite.
+    pub fn with_tag_goal(&self, tag: &str) -> Option<Self> {
+        let mut works: Vec<u32> = vec![];
+        let goal = self
+            .goal_term()
+            .replace_work(&mut |id, typecode| {
+                let index = works.iter().position(|w| *w == id).unwrap_or_else(|| {
+                    works.push(id);
+                    works.len() - 1
+                });
+                Ok(Term::Work { id: index as u32, typecode })
+            })
+            .ok()?;
+        let known = self.subgoals.len();
+        let mut outer = self.tag_goals.as_deref();
+        while let Some(tried) = outer {
+            if tried.tag == tag && tried.known == known && tried.goal.same(&goal) {
+                return None;
+            }
+            outer = tried.outer.as_deref();
+        }
+        let mut context = self.clone();
+        context.tag_goals = Some(Rc::new(TagGoal { tag: tag.to_string(), goal, known, outer: self.tag_goals.clone() }));
+        Some(context)
     }
 
     /// A context one level deeper, with the same state.

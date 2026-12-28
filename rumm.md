@@ -12,6 +12,12 @@ Tactic scripts are sub-routine-like proof elements which can be called with vari
 ```
 tactics <tactics name> (<parameter ID> ... <parameter ID>) <tactics>
 ```
+A tactics script without parameters may carry *tags*, which [`usetag`](#the-usetag-built-in-tactics) finds it by. The list may not be empty:
+```
+tactics <tactics name> () tags [<tag>, ..., <tag>] <tactics>
+```
+A tactics script that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. Any other error in the file, or an unknown label in a `proof`, still stops Rumm from loading it.
+
 Tactics scripts allow modularity. Common proof schemes can be described in script tactics, and reused in several proofs, or as sub-tactics.
 
 Proofs simply tell the Rumm program to apply the given tactics to generate a proof for a given theorem statement. They are the starting point for proof elaboration.
@@ -252,6 +258,27 @@ proof ~com23 {
 The metavariable  `&W3` holds the formula `( ps -> th )`, derived from the `match` tactics. The explicit substitution list given as parameter to the `use` tactics is then used to replace `ps` with `ch` in `&W3`, therefore deriving `( ch -> th )`, which is the sub-formula we need to prove [~com23](https://us.metamath.org/mpeuni/com23.html).
 
 ---
+
+### **The `usetag` built-in tactics**
+
+This tactics tries every tactics script that has a given tag.
+```
+{ usetag <tag> }
+```
+The scripts are tried in the order they are defined, each as a `use` without parameters, and the first one that proves the goal wins. A script that fails leaves nothing behind. If all of them fail, `usetag` fails with `NoMatchFound`, and if no script has the tag, with `UnknownTag`; inside `try`, both move on to the next alternative.
+
+A tagged script may use its own tag for its subgoals:
+```
+tactics closure_known () tags [closure] !
+tactics closure_add () tags [closure] { apply ~addcld { usetag closure } { usetag closure } }
+```
+Each `usetag` counts toward the [depth limit](#depth-limit). In addition, a `usetag` that comes back to a goal it is already trying to prove, with nothing new to cite, fails at once. Goals that differ only in the names of their metavariables count as the same.
+
+---
+
+## The closure library
+
+`closure-setmm.rmm` is a library for set.mm. Its `{ usetag closure }` proves goals such as `( ph -> ( ( A ^ 2 ) + -u 1 ) e. CC )` or `` ( ph -> ( abs ` A ) e. RR ) `` from what is known of the variables: hypotheses, earlier steps, or parts of the antecedent. It covers sums, differences, products, quotients, negation, powers, `sin`, `cos`, `abs`, the usual constants, and going from `RR`, `NN0` or `NN` to `CC`. The divisor's `=/= 0` must be a hypothesis or an earlier step. To extend it, define more scripts with `tags [closure]`.
 
 ## Stepwise requests
 

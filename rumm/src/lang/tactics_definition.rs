@@ -11,12 +11,19 @@ use core::fmt::Formatter;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The tactics definitions of a script, in the order it gives them. When a name is defined
+/// twice, the last definition replaces the first, in its place.
 #[derive(Clone)]
-pub struct TacticsDict(Arc<HashMap<String, TacticsDefinition>>);
+pub struct TacticsDict(Arc<Definitions>);
+
+struct Definitions {
+    list: Vec<TacticsDefinition>,
+    by_name: HashMap<String, usize>,
+}
 
 impl Display for TacticsDict {
     fn format(&self, fmt: &mut Formatter, db: &Db) -> std::result::Result<(), std::fmt::Error> {
-        for t in self.0.values() {
+        for t in &self.0.list {
             t.format(fmt, db)?;
         }
         Ok(())
@@ -25,20 +32,29 @@ impl Display for TacticsDict {
 
 impl From<Vec<TacticsDefinition>> for TacticsDict {
     fn from(tactics_list: Vec<TacticsDefinition>) -> Self {
-        let mut tactics_definitions = HashMap::new();
-        for tactics_definition in tactics_list {
-            tactics_definitions.insert(
-                tactics_definition.name.as_str().to_string(),
-                tactics_definition,
-            );
+        let mut list: Vec<TacticsDefinition> = Vec::new();
+        let mut by_name = HashMap::new();
+        for definition in tactics_list {
+            match by_name.get(&definition.name) {
+                Some(&index) => list[index] = definition,
+                None => {
+                    by_name.insert(definition.name.clone(), list.len());
+                    list.push(definition);
+                }
+            }
         }
-        Self(Arc::new(tactics_definitions))
+        Self(Arc::new(Definitions { list, by_name }))
     }
 }
 
 impl TacticsDict {
     pub fn get(&self, name: String) -> Option<&TacticsDefinition> {
-        self.0.get(&name)
+        self.0.by_name.get(&name).map(|index| &self.0.list[*index])
+    }
+
+    /// The tactics tagged `tag`, in definition order.
+    pub fn tagged<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a TacticsDefinition> + 'a {
+        self.0.list.iter().filter(move |t| t.tags.iter().any(|known| known == tag))
     }
 }
 
@@ -46,6 +62,8 @@ pub struct TacticsDefinition {
     pub name: String,
     pub description: String,
     pub parameter_definition: Vec<ParameterDefinition>,
+    /// The tags `usetag` finds it by. A tactics with parameters has none.
+    pub tags: Vec<String>,
     tactics: TacticsExpression,
 }
 
@@ -73,11 +91,15 @@ impl Parse for TacticsDefinition {
             parameter_definition.push(parameter);
         }
         // parse_parameter_definition returns None when it encounters the closing parens
+        let tags = parser
+            .parse_tags(&name, !parameter_definition.is_empty())
+            .map_err(|e| Error::TacticsParameterParseError(Box::new(e), name.clone()))?;
         let tactics = parser.parse_tactics().map_err(|e| Error::TacticsParseError(Box::new(e), name.clone()))?;
         Ok(TacticsDefinition {
             name,
             description,
             parameter_definition,
+            tags,
             tactics,
         })
     }

@@ -59,6 +59,8 @@ pub enum Error {
     UnknownSymbol{ location: Location, symbol: String },
     #[error("Unknown label {label}")]
     UnknownLabel{ location: Location, label: String },
+    #[error("Tactics {name} has parameters: only a tactics without parameters may have tags")]
+    TaggedParameters { location: Location, name: String },
     #[error("Unknown tactics name {1}")]
     UnknownTacticsName(Location, String),
 }
@@ -108,6 +110,7 @@ impl Error {
             Error::UnexpectedEndOfFile { location, .. } => Some(location),
             Error::UnknownSymbol { location, .. } => Some(location),
             Error::UnknownLabel { location, .. } => Some(location),
+            Error::TaggedParameters { location, .. } => Some(location),
             Error::UnknownTacticsName(location, _) => Some(location),
         }
     }

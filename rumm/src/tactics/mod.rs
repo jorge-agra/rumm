@@ -10,6 +10,7 @@ mod r#try;
 mod find_hyp;
 mod find;
 mod use_script_tactics;
+mod use_tag;
 mod scoped;
 
 use std::sync::Arc;
@@ -27,6 +28,7 @@ pub use find_hyp::FindHyp;
 pub use find::Find;
 pub use find::FindDf;
 pub use use_script_tactics::UseScriptTactics;
+pub use use_tag::UseTag;
 pub use scoped::Scoped;
 
 use crate::context::Context;
@@ -44,6 +46,8 @@ pub type Proved = (ProofStep, Subst);
 pub enum TacticsError {
     Skipped,
     UnknownTactics(String),
+    /// No tactics of the library has the tag of a `usetag`.
+    UnknownTag(String),
     UnificationFailed,
     /// The nesting of tactics exceeded the depth limit (see `Context::max_depth`).
     DepthLimitExceeded(usize),
