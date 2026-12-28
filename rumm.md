@@ -33,7 +33,7 @@ The letter gives the type. Rumm takes the typecodes that have a `$f`, in the ord
 
 There is no fixed supply of metavariables. When a tactics needs a new one, for example for a variable that `apply` cannot determine, Rumm creates it. New metavariables get their numbers only when the result is printed, starting after the highest number the script already uses for that letter.
 
-A finished proof cannot contain metavariables. If any are left, in a step or in a substitution, the proof fails with `UnresolvedMetavariables` naming them (`Failure: UnresolvedMetavariables("&C2")`) and nothing is exported. Metavariables bound by `match` or `find` are replaced by their values before this check. A `$d` condition involving a metavariable is checked once the metavariable is bound.
+A finished proof cannot contain metavariables. If any are left, in a step or in a substitution, the proof fails with `UnresolvedMetavariables` naming them (`Failure: UnresolvedMetavariables("&C2")`) and nothing is exported. Metavariables bound by `match` or `find` are replaced by their values before this check. A `$d` condition involving a metavariable is checked once the metavariable is bound. If the value Rumm inferred for a variable of the cited theorem violates it, the message names the variable and that value, and suggests giving another one using `with`.
 
 ## Tactics
 

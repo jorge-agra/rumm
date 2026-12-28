@@ -3,7 +3,7 @@ use crate::tactics::Tactics;
 use crate::tactics::TacticsError;
 use crate::tactics::TacticsResult;
 use crate::lang::ProofStep;
-use crate::lang::{instantiate, named_work_id, work_name, Conversions, Db, Letters, Subst, Term, VarMap, FRESH_BASE};
+use crate::lang::{instantiate, named_work_id, shown_work_name, work_name, Conversions, Db, Letters, Subst, Term, VarMap, FRESH_BASE};
 use crate::lang::TacticsDefinition;
 use crate::lang::TacticsDict;
 use core::fmt::{Debug, Formatter};
@@ -234,10 +234,7 @@ impl<'a> Context {
     /// The text of a term with its typecode, for the trace: a work variable the run created is
     /// `&?<n>`.
     pub fn show(&self, term: &Term) -> String {
-        let body = self.db.term_text(term, &mut |id, _| match work_name(id) {
-            Some((letter, index)) => format!("&{}{}", letter, index),
-            None => format!("&?{}", id - FRESH_BASE + 1),
-        });
+        let body = self.db.term_text(term, &mut |id, _| shown_work_name(id));
         format!("{} {}", self.db.typecode_atom_name(self.conversions.typecode(term)), body)
     }
 

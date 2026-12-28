@@ -357,3 +357,44 @@ fn deduction_does_not_commit_to_an_unusable_binding_on_setmm() {
     let r = session.apply_with(&ok(&r)["state"].clone(), "s1", "{ use deduction }", library);
     assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
 }
+
+/// 0758: a `$d` failure on a variable whose value was inferred names the value, and how to give
+/// another; one between given values does not.
+#[test]
+fn a_distinct_variable_failure_tells_an_inferred_value_from_a_given_one() {
+    let mut session = Session::on("dv.mm");
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- ( ps -> ( x = y -> A. x x = y ) )", None, &[])] });
+    let message = |r: &Value| {
+        assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+        r["error"]["message"].as_str().unwrap().to_string()
+    };
+    let inferred = message(&session.apply(&state, "qed", "{ apply ~ax-mp { apply ~ax-5 } { apply ~ax-1 } }"));
+    assert!(inferred.contains("ph was inferred as x = y"), "{}", inferred);
+    assert!(inferred.contains("cite ax-5 using `with ~wph $ ... $`"), "{}", inferred);
+    // The same values, both given.
+    let given = message(&session.apply(&state, "qed", "{ apply ~ax-mp { apply ~ax-5 with ~wph $ x = y $ ~vx $ x $ } { apply ~ax-1 } }"));
+    assert!(!given.contains("inferred"), "{}", given);
+}
+
+/// The case of 0758 on set.mm with `set.rmm`'s `equality`, gated on `RUMM_SETMM`.
+#[test]
+fn an_inferred_value_which_violates_dv_is_named_on_setmm() {
+    let Ok(setmm) = std::env::var("RUMM_SETMM") else {
+        println!("skipped: RUMM_SETMM not set");
+        return;
+    };
+    let mut session = Session { engine: Engine::load(&setmm).unwrap() };
+    let rmm = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../set.rmm")).unwrap();
+    let library = &rmm[..rmm.find("\nproof ").unwrap()];
+    let state = chain("|- ( ph -> E. x e. B x = C )", &["|- ( ph -> A e. B )", "|- ( ph -> A = C )"]);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ? { apply ~rspcev { use equality } } }", library);
+    assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+    let message = r["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ps was inferred as x = C") && message.contains("with ~wps"), "{}", message);
+    // A value given explicitly carries no suggestion; the right one succeeds.
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ? { apply ~rspcev { use equality } with ~wps $ x = C $ } }", library);
+    assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+    assert!(!r["error"]["message"].as_str().unwrap().contains("inferred"), "{}", r);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ! { apply ~rspcev { use equality } with ~wps $ A = C $ } }", library);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+}

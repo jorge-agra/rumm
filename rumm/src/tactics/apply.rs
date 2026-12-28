@@ -155,9 +155,13 @@ impl Apply {
             context.exit(format_args!("Apply violates $d: {:?}", e));
             return Err(e);
         }
+        // What neither `with` nor the goal determined is left for the rest of the proof to bind.
+        let inferred: Box<[Label]> =
+            variables.iter().copied().filter(|v| !my_subst.contains_key(&Var::Label(*v)) && checked[v].has_work()).collect();
         let instance = Box::new(instance);
         let proved = self.prove_hypotheses(context, &hypotheses, known, |substeps, known| {
-            let step = ProofStep::apply(theorem, substeps, context.goal().clone(), instance.clone());
+            let step = ProofStep::apply(theorem, substeps, context.goal().clone(), instance.clone())
+                .inferring(inferred.clone());
             Self::recheck_distinct(context, &step, known)?;
             if context.is_rejected(known) {
                 return Err(TacticsError::Rejected);

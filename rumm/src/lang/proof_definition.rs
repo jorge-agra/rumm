@@ -21,6 +21,9 @@ pub enum ProofStep {
         result: Term,
         /// The instance of the cited statement: the term of each of its `$f`.
         substitutions: Box<Instance>,
+        /// The `$f` whose term neither `with` nor the goal gave when the statement was applied:
+        /// the rest of the proof bound them (see `ProofStep::inferring`).
+        inferred: Box<[Label]>,
     },
     Hyp {
         label: Label,
@@ -50,7 +53,15 @@ impl ProofStep {
         result: Term,
         substitutions: Box<Instance>,
     ) -> Self {
-        ProofStep::Apply { apply, apply_on, result, substitutions }
+        ProofStep::Apply { apply, apply_on, result, substitutions, inferred: Box::default() }
+    }
+
+    /// This citation, whose variables `labels` were left for the rest of the proof to bind.
+    pub fn inferring(mut self, labels: Box<[Label]>) -> Self {
+        if let ProofStep::Apply { inferred, .. } = &mut self {
+            *inferred = labels;
+        }
+        self
     }
 
     pub fn hyp(label: Label, result: Term) -> Self {
@@ -96,11 +107,12 @@ impl ProofStep {
     /// The same proof with `f` applied to every result and instance term.
     pub fn map_terms(&self, f: &dyn Fn(&Term) -> Term) -> ProofStep {
         match self {
-            ProofStep::Apply { apply, apply_on, result, substitutions } => ProofStep::Apply {
+            ProofStep::Apply { apply, apply_on, result, substitutions, inferred } => ProofStep::Apply {
                 apply: *apply,
                 apply_on: apply_on.iter().map(|s| s.map_terms(f)).collect(),
                 result: f(result),
                 substitutions: Box::new(substitutions.iter().map(|(l, t)| (*l, f(t))).collect()),
+                inferred: inferred.clone(),
             },
             ProofStep::Hyp { label, result } => ProofStep::Hyp { label: *label, result: f(result) },
             ProofStep::Open { result, deciders } => ProofStep::Open { result: f(result), deciders: deciders.clone() },
@@ -111,7 +123,7 @@ impl ProofStep {
     /// the variables of the statement), its subproofs, then its result.
     pub fn visit_terms(&self, db: &Db, f: &mut dyn FnMut(&Term)) {
         match self {
-            ProofStep::Apply { apply, apply_on, result, substitutions } => {
+            ProofStep::Apply { apply, apply_on, result, substitutions, .. } => {
                 for label in db.floating_labels(*apply) {
                     if let Some(term) = substitutions.get(&label) {
                         f(term);
@@ -184,8 +196,8 @@ impl ProofStep {
         theorem: Option<Label>,
         needed: &mut BTreeSet<(String, String)>,
     ) -> std::result::Result<(), TacticsError> {
-        if let ProofStep::Apply { apply, apply_on, substitutions, .. } = self {
-            db.check_distinct_terms(theorem, *apply, substitutions, needed)?;
+        if let ProofStep::Apply { apply, apply_on, substitutions, inferred, .. } = self {
+            db.check_inferred_terms(theorem, *apply, substitutions, inferred, needed)?;
             for step in apply_on.iter() {
                 step.collect_distinct_variables(db, theorem, needed)?;
             }
