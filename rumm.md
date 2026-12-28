@@ -91,6 +91,17 @@ Since `~syl`'s final statement, `( ph -> ch )`, does not include the `ps` wff va
 { apply ~syl ! ! with ~wps $ A e. V $ }
 ```
 
+Without the `with`, `ps` is a metavariable, and the first hypothesis that can be proved binds it. Hypotheses are proved left to right, so a tactics may bind it to a value that makes a later hypothesis unprovable. `apply` then goes back: it runs the earlier tactics again, refusing the bindings that led to the failure, so that a `try` there moves on to its next alternative. For example, in
+```
+{ apply ~syl { try { apply ~id } { apply ~simpr } } ! }
+```
+if `~id` proves the first hypothesis but leaves the second with no match, `~simpr` is tried next. Three limits apply:
+- Only a hypothesis whose proof bound a metavariable that the failure depends on is tried again.
+- A `find` that is run again does not look for another candidate.
+- A run goes back at most 100 times. After that, the first proof found for a hypothesis is final.
+
+If nothing works, the error is that of the first failure.
+
 ---
 
 ### **The `subgoal` built-in tactics**
@@ -112,7 +123,7 @@ This tactics allows to try a sequence of different tactics.
 ```
 { try <tactics> ... <tactics> }
 ```
-Each tactics is applied to prove the current goal, and the `try` tactics return the proof provided by first successful sub-tactics. This tactics fails if *all* sub-tactics fail. In the current implementation tactics are tried in the order they are provided.
+Each tactics is applied to prove the current goal, and the `try` tactics return the proof provided by first successful sub-tactics. This tactics fails if *all* sub-tactics fail. In the current implementation tactics are tried in the order they are provided. When the proof found binds metavariables in a way that a later hypothesis of an enclosing `apply` can't use, that `apply` may come back for the next alternative (see [`apply`](#the-apply-built-in-tactics)).
 
 ---
 

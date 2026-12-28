@@ -48,6 +48,9 @@ pub enum TacticsError {
     /// The nesting of tactics exceeded the depth limit (see `Context::max_depth`).
     DepthLimitExceeded(usize),
     NoMatchFound,
+    /// The proof found has bindings the rest of the proof already failed with (see
+    /// `Context::rejecting`): `try` moves on, but `find` does not look for another candidate.
+    Rejected,
     /// The citation would violate a `$d` constraint of the cited statement.
     DistinctVariable(String),
     /// The cited statement is the theorem being proved, or comes after it in the database.

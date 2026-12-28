@@ -1,10 +1,10 @@
-use crate::lang::{instantiate, unify, DisplayPair, Instance, Term, Var, VarMap};
+use crate::lang::{instantiate, unify, DisplayPair, Instance, Subst, Term, Var, VarMap};
 use crate::tactics::Proved;
 use metamath_rs::Label;
 use std::collections::HashMap;
 use crate::lang::SubstitutionListExpression;
 use crate::lang::TacticsExpression;
-use crate::context::Context;
+use crate::context::{Context, Outcome};
 use crate::error::Result;
 use crate::lang::ProofStep;
 use crate::lang::{Db, Display};
@@ -96,7 +96,7 @@ impl Apply {
     /// The `$d` of the citations of `step` are checked again once its subproofs bound work
     /// variables: a `$d` pair which held a work variable can be decided now, and is rejected
     /// when that binding violates it (so that `try` and the search tactics move on).
-    fn recheck_distinct(context: &Context, step: &ProofStep, known: &crate::lang::Subst) -> TacticsResult<()> {
+    fn recheck_distinct(context: &Context, step: &ProofStep, known: &Subst) -> TacticsResult<()> {
         if known.work_bindings_since(context.subst()).is_empty() {
             return Ok(());
         }
@@ -110,9 +110,8 @@ impl Apply {
     /// The application, in a batch run as in a stepwise request (0601ac). The goal may hold
     /// work variables, which the statement can bind: each variable of the statement is a fresh work variable (or the
     /// formula given to it by `with`), unified with the goal; those the goal doesn't determine
-    /// stay work variables of the subgoals. Each subgoal is the hypothesis under the bindings
-    /// returned by the tactics of the subgoals before it, so a binding made proving one is in
-    /// force in the next. A branch which fails returns no `Subst`, so it leaves no binding.
+    /// stay work variables of the subgoals. The subgoals are then proved by `prove_hypotheses`.
+    /// A branch which fails returns no `Subst`, so it leaves no binding.
     fn execute_two_sided(&self, context: &mut Context, theorem: Label, my_subst: VarMap) -> TacticsResult<Proved> {
         let Some((conclusion, hyps)) = context.statement_terms(theorem) else {
             context.exit("Unknown theorem label");
@@ -156,17 +155,103 @@ impl Apply {
             context.exit(format_args!("Apply violates $d: {:?}", e));
             return Err(e);
         }
-        let mut substeps = vec![];
-        for (hypothesis, tactics) in hypotheses.iter().zip(&self.subtactics) {
-            let sub_goal = instantiate(hypothesis, &known);
-            let mut sub_context = context.with_goal_in(sub_goal, known.clone());
-            let (step, next) = tactics.execute(&mut sub_context)?;
-            substeps.push(step);
-            known = next;
-        }
-        let step = ProofStep::apply(theorem, substeps.into_boxed_slice(), context.goal().clone(), Box::new(instance));
-        Self::recheck_distinct(context, &step, &known)?;
+        let instance = Box::new(instance);
+        let proved = self.prove_hypotheses(context, &hypotheses, known, |substeps, known| {
+            let step = ProofStep::apply(theorem, substeps, context.goal().clone(), instance.clone());
+            Self::recheck_distinct(context, &step, known)?;
+            if context.is_rejected(known) {
+                return Err(TacticsError::Rejected);
+            }
+            Ok(step)
+        })?;
         context.exit("Apply Unification success");
-        Ok((step, known))
+        Ok(proved)
     }
+
+    /// Proves each hypothesis with its tactics, left to right, from the bindings `start`, then
+    /// makes the step with `finish`. Each subgoal is the hypothesis under the bindings returned
+    /// by the tactics of the subgoals before it, so a binding made proving one is in force in
+    /// the next.
+    ///
+    /// When a hypothesis can't be proved, or `finish` refuses the step, an earlier hypothesis
+    /// may be to blame: its tactics proved it by binding a work variable to a value which is no
+    /// use here. The last such hypothesis is proved again, without that outcome (see
+    /// `Context::rejecting`), and so on back to the first. A hypothesis whose proof bound no
+    /// work variable the failure depends on is not tried again. The retries of a run are
+    /// limited (`Context::take_retry`). The error is the one of the first failure.
+    fn prove_hypotheses(
+        &self,
+        context: &Context,
+        hypotheses: &[Term],
+        start: Subst,
+        finish: impl Fn(Box<[ProofStep]>, &Subst) -> TacticsResult<ProofStep>,
+    ) -> TacticsResult<Proved> {
+        struct Solved {
+            step: ProofStep,
+            before: Subst,
+            after: Subst,
+        }
+        let end = hypotheses.len();
+        let mut solved: Vec<Solved> = vec![];
+        // For each hypothesis, the outcomes which led to a failure under the bindings its
+        // tactics starts from, and which hypotheses failed (`end` for `finish`).
+        let mut rejected: Vec<Vec<Outcome>> = vec![vec![]; end];
+        let mut blamed: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); end];
+        let mut first_error = None;
+        loop {
+            let index = solved.len();
+            let known = solved.last().map_or(&start, |s| &s.after).clone();
+            let (error, mut failed) = if index == end {
+                match finish(solved.iter().map(|s| s.step.clone()).collect(), &known) {
+                    Ok(step) => return Ok((step, known)),
+                    Err(e) => (e, BTreeSet::from([end])),
+                }
+            } else {
+                let sub_goal = instantiate(&hypotheses[index], &known);
+                let mut sub_context = context.with_goal_in(sub_goal, known.clone()).rejecting(&rejected[index]);
+                match self.subtactics[index].execute(&mut sub_context) {
+                    Ok((step, after)) => {
+                        solved.push(Solved { step, before: known, after });
+                        if index + 1 < end {
+                            rejected[index + 1].clear();
+                            blamed[index + 1].clear();
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        let mut failed = std::mem::take(&mut blamed[index]);
+                        failed.insert(index);
+                        (e, failed)
+                    }
+                }
+            };
+            let error = first_error.get_or_insert(error);
+            // Back to the last hypothesis whose bindings the failure depends on.
+            loop {
+                let Some(last) = solved.pop() else {
+                    return Err(first_error.expect("there was a failure"));
+                };
+                let index = solved.len();
+                let outcome = last.after.outcome_since(&last.before);
+                let needed = |id: u32| {
+                    failed.contains(&end)
+                        || failed.iter().any(|f| holds(&instantiate(&hypotheses[*f], &last.before), id))
+                        || context.may_cite_work(id, &last.before)
+                };
+                if outcome.iter().any(|(id, _)| needed(*id)) && context.take_retry() {
+                    context.message(format_args!("Going back to hypothesis {} after {:?}", index + 1, error));
+                    rejected[index].push(outcome);
+                    blamed[index].append(&mut failed);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Whether `term` holds the work variable `id`.
+fn holds(term: &Term, id: u32) -> bool {
+    let mut works = vec![];
+    term.work_variables(&mut works);
+    works.iter().any(|(work, _)| *work == id)
 }

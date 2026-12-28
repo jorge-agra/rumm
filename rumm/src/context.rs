@@ -10,6 +10,7 @@ use core::fmt::{Debug, Formatter};
 use metamath_rs::Formula;
 use metamath_rs::formula::TypeCode;
 use metamath_rs::Label;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -19,6 +20,22 @@ pub type TraceSink = Arc<dyn Fn(&str)>;
 
 /// The default limit on the nesting depth of tactics, see `Context::max_depth`.
 pub const DEFAULT_MAX_DEPTH: usize = 100;
+
+/// How many times a run may go back to an earlier hypothesis of an `apply` for another proof of
+/// it (see `Context::take_retry`). Once they are spent, the first proof found is the only one.
+pub const MAX_RETRIES: usize = 100;
+
+/// What a tactics bound of the work variables which existed before it ran, by id: what the
+/// rest of the proof can see of the way it proved its goal.
+pub type Outcome = Vec<(u32, Term)>;
+
+/// The outcomes the rest of the proof could not use, for the tactics proving a goal again.
+#[derive(Debug)]
+struct Rejections {
+    /// The bindings the tactics starts from.
+    base: Subst,
+    outcomes: Vec<Outcome>,
+}
 
 /// The hypotheses a proof may cite, by label, as terms.
 pub type TermHypotheses = Vec<(Label, Term)>;
@@ -120,6 +137,10 @@ pub struct Context {
     /// Whether the `$d` a proof needs and the theorem doesn't declare are adopted (`--adopt-dv`)
     /// rather than refused.
     adopt_dv: bool,
+    /// The outcomes the proof of this goal may not have, see `Context::rejecting`.
+    rejections: Option<Rc<Rejections>>,
+    /// How many times an `apply` may still go back to an earlier hypothesis, in the whole run.
+    retries: Rc<Cell<usize>>,
 }
 
 /// The options of a run which change what a proof may be (see `rumm.md`).
@@ -170,6 +191,8 @@ impl<'a> Context {
             stepwise: false,
             cite_later: false,
             adopt_dv: false,
+            rejections: None,
+            retries: Rc::new(Cell::new(MAX_RETRIES)),
         }
     }
 
@@ -233,7 +256,31 @@ impl<'a> Context {
     pub fn with_goal(&self, goal: Term) -> Self {
         let mut context = self.deeper();
         context.goal = goal;
+        context.rejections = None;
         context
+    }
+
+    /// This context, where a proof of the goal with one of `outcomes` is not accepted: the
+    /// tactics which have alternatives (`try`, `match`, `!`...) move on to the next. `find` gives up
+    /// instead: another candidate would cost a scan of the database at each retry.
+    pub fn rejecting(mut self, outcomes: &[Outcome]) -> Self {
+        if !outcomes.is_empty() {
+            self.rejections = Some(Rc::new(Rejections { base: self.subst.clone(), outcomes: outcomes.to_vec() }));
+        }
+        self
+    }
+
+    /// Whether a proof of the goal which ends with the bindings `subst` is one the rest of the
+    /// proof could not use.
+    pub fn is_rejected(&self, subst: &Subst) -> bool {
+        self.rejections.as_ref().map_or(false, |r| r.outcomes.contains(&subst.outcome_since(&r.base)))
+    }
+
+    /// Takes one of the retries left to the run; false when there is none.
+    pub fn take_retry(&self) -> bool {
+        let left = self.retries.get();
+        self.retries.set(left.saturating_sub(1));
+        left > 0
     }
 
     /// A context for proving `goal`, under the bindings `subst`.
@@ -364,6 +411,16 @@ impl<'a> Context {
     pub fn hypotheses(&self) -> &TermHypotheses {
         &self.hypotheses
     }
+    /// Whether a hypothesis or subgoal which `!` may cite holds the work variable `id`, under the
+    /// bindings `subst`.
+    pub fn may_cite_work(&self, id: u32, subst: &Subst) -> bool {
+        let mut works = vec![];
+        for term in self.hypotheses.iter().map(|(_, t)| t).chain(self.subgoals.iter().map(|(t, _)| t)) {
+            instantiate(term, subst).work_variables(&mut works);
+        }
+        works.iter().any(|(work, _)| *work == id)
+    }
+
     /// Lets this context (and those made from it) cite statements after the goal's theorem.
     pub fn set_cite_later(&mut self, cite_later: bool) {
         self.cite_later = cite_later;

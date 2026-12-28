@@ -97,6 +97,19 @@ impl Subst {
         found
     }
 
+    /// What this value binds of the work variables `base`, which it extends, already knew: their
+    /// ids, in order, each with its value fully resolved. The variables made since are left out.
+    pub fn outcome_since(&self, base: &Subst) -> Vec<(u32, Term)> {
+        let mut outcome: Vec<(u32, Term)> = self
+            .work_bindings_since(base)
+            .into_iter()
+            .filter(|(id, _)| *id < base.next)
+            .map(|(id, term)| (id, instantiate(&term, self)))
+            .collect();
+        outcome.sort_by_key(|(id, _)| *id);
+        outcome
+    }
+
     pub fn fresh(&self, typecode: TypeCode) -> (Term, Self) {
         let next = self.next.checked_add(1).expect("work id exhausted");
         (

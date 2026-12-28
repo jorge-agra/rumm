@@ -25,26 +25,34 @@ impl dyn FilterFind {
         for (label, hyp) in context.clone().hypotheses().iter() {
             let hyp = context.instantiate(hyp);
             context.message(format_args!("Trying {}", context.show(&hyp)));
-            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
+            match self.check_match(context, &target, &hyp, tactics2, |_map| {
                 Ok((ProofStep::hyp(*label, hyp.clone()), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched hypothesis {}", context.show(&hyp)));
-                return Ok(step);
+                Ok(step) => {
+                    context.exit(format_args!("Matched hypothesis {}", context.show(&hyp)));
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
             let hyp = context.instantiate(hyp);
             context.message(format_args!("Trying {}", context.show(&hyp)));
-            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
+            match self.check_match(context, &target, &hyp, tactics2, |_map| {
                 Ok((step.clone(), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched subgoal {}", context.show(&hyp)));
-                return Ok(step);
+                Ok(step) => {
+                    context.exit(format_args!("Matched subgoal {}", context.show(&hyp)));
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         for (label, _, _) in context.clone().statements(|is_axiom, label| self.filter(is_axiom, label)) {
             let Some((statement, hyps)) = context.statement_terms(label) else { continue };
-            if let Ok(step) = self.check_match(context, &target, &statement, &tactics2, |map| {
+            match self.check_match(context, &target, &statement, &tactics2, |map| {
                 context.message(format_args!("Found match with {}", DisplayPair(&label, &context.db)));
                 let checked: Instance = instance_of(map).into_iter().map(|(l, t)| (l, t.substitute(context.variables()))).collect();
                 context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
@@ -75,8 +83,12 @@ impl dyn FilterFind {
                 context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
                 Ok((ProofStep::apply(label, substeps.into_boxed_slice(), subgoal, Box::new(instance)), known))
             }) {
-                context.exit("Find Successful!");
-                return Ok(step);
+                Ok(step) => {
+                    context.exit("Find Successful!");
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         context.exit("Find: No match found");

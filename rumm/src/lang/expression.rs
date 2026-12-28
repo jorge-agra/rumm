@@ -138,7 +138,13 @@ impl TacticsExpression {
 
 	pub fn execute(&self, context: &mut Context) -> TacticsResult<crate::tactics::Proved> {
 		context.check_depth()?;
-		self.evaluate(&context)?.execute(context)
+		let (step, subst) = self.evaluate(&context)?.execute(context)?;
+		if context.is_rejected(&subst) {
+			// The rest of the proof already failed with these bindings.
+			context.message("Same bindings as a proof already rejected");
+			return Err(TacticsError::Rejected);
+		}
+		Ok((step, subst))
 	}
 }
 
