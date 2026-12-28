@@ -270,6 +270,28 @@ pub fn unify(
     Ok(subst.bind(binding, term))
 }
 
+/// Where two terms which don't unify differ first, left to right: the smallest subterms at the
+/// same place which don't unify under what unifying the parts before them bound. `None` when the
+/// terms unify.
+pub fn first_difference(a: &Term, b: &Term, subst: &Subst, conversions: &Conversions) -> Option<(Term, Term)> {
+    if unify(a, b, subst, conversions).is_ok() {
+        return None;
+    }
+    let (a, b) = (instantiate(a, subst), instantiate(b, subst));
+    if let (Term::Node(x, xs), Term::Node(y, ys)) = (&a, &b) {
+        if x == y && xs.len() == ys.len() {
+            let mut known = subst.clone();
+            for (x, y) in xs.iter().zip(ys) {
+                match unify(x, y, &known, conversions) {
+                    Ok(next) => known = next,
+                    Err(_) => return first_difference(x, y, &known, conversions),
+                }
+            }
+        }
+    }
+    Some((a, b))
+}
+
 /// The knife parser builds these terms directly, without declaring work symbols.
 pub struct TermBuilder {
     pub model: bool,

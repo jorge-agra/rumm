@@ -406,6 +406,11 @@ impl<'a> Context {
         &self.subst
     }
 
+    /// The conversions, to keep with a failure.
+    pub fn shared_conversions(&self) -> Rc<Conversions> {
+        self.conversions.clone()
+    }
+
     pub fn conversions(&self) -> &Conversions {
         &self.conversions
     }

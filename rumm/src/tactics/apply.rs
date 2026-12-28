@@ -10,7 +10,7 @@ use crate::lang::ProofStep;
 use crate::lang::{Db, Display};
 use crate::lang::StatementExpression;
 use crate::parser::{Parse, Parser, OptionalTactics};
-use crate::tactics::Tactics;
+use crate::tactics::{Mismatch, Tactics};
 use crate::tactics::TacticsError;
 use crate::tactics::TacticsResult;
 use core::fmt::Formatter;
@@ -147,7 +147,14 @@ impl Apply {
             Ok(known) => known,
             Err(_) => {
                 context.exit("Apply statement doesn't match");
-                return Err(TacticsError::UnificationFailed);
+                return Err(TacticsError::ApplyMismatch(Box::new(Mismatch {
+                    theorem,
+                    conclusion,
+                    goal: context.goal().clone(),
+                    known,
+                    conversions: context.shared_conversions(),
+                    path: vec![],
+                })));
             }
         };
         let checked: Instance = variables.iter().map(|v| (*v, instantiate(&instance[v], &known))).collect();
@@ -159,7 +166,7 @@ impl Apply {
         let inferred: Box<[Label]> =
             variables.iter().copied().filter(|v| !my_subst.contains_key(&Var::Label(*v)) && checked[v].has_work()).collect();
         let instance = Box::new(instance);
-        let proved = self.prove_hypotheses(context, &hypotheses, known, |substeps, known| {
+        let proved = self.prove_hypotheses(context, theorem, &hypotheses, known, |substeps, known| {
             let step = ProofStep::apply(theorem, substeps, context.goal().clone(), instance.clone())
                 .inferring(inferred.clone());
             Self::recheck_distinct(context, &step, known)?;
@@ -186,6 +193,7 @@ impl Apply {
     fn prove_hypotheses(
         &self,
         context: &Context,
+        theorem: Label,
         hypotheses: &[Term],
         start: Subst,
         finish: impl Fn(Box<[ProofStep]>, &Subst) -> TacticsResult<ProofStep>,
@@ -222,7 +230,10 @@ impl Apply {
                         }
                         continue;
                     }
-                    Err(e) => {
+                    Err(mut e) => {
+                        if let TacticsError::ApplyMismatch(mismatch) = &mut e {
+                            mismatch.path.push((theorem, index));
+                        }
                         let mut failed = std::mem::take(&mut blamed[index]);
                         failed.insert(index);
                         (e, failed)

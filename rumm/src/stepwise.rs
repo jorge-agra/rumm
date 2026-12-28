@@ -212,7 +212,9 @@ impl Engine {
         );
         context.set_stepwise();
         context.set_options(&request.options);
-        let (tree, mut subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
+        let (tree, mut subst) = tactics
+            .execute(&mut context)
+            .map_err(|e| Failure::of_run(&e, &db, Naming::new(highest.clone(), letters.clone())))?;
         if request.options.fill_setvars {
             let others: Vec<Term> = steps.iter().map(|s| instantiate(&s.term, &subst)).collect();
             subst = tree.instantiate(&subst).fill_setvars(&db, &others, &subst).map_err(|e| Failure::from_tactics_error(&e))?;

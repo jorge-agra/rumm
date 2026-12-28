@@ -557,3 +557,54 @@ fn a_binding_chain_across_three_subgoals_is_resolved_in_the_last() {
     assert_eq!(step_of(state, "qed")["hyps"], json!(["s1", "1", "s2"]));
     assert!(!r.to_string().contains('&'), "{}", r);
 }
+
+fn message(response: &Value) -> &str {
+    response["error"]["message"].as_str().unwrap_or_else(|| panic!("no error in {}", response))
+}
+
+/// 0802: an `apply` which doesn't fit its goal shows its conclusion, the goal, and where they differ.
+#[test]
+fn a_mismatch_shows_the_conclusion_the_goal_and_the_first_difference() {
+    let mut session = Session::on(&fixture("step.mm"));
+    let r = session.apply(&sylex(), "qed", "{ apply ~ax-1 }");
+    assert_eq!(r["error"]["kind"], json!("unification-failed"));
+    assert_eq!(
+        message(&r),
+        "UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does not match the goal ( ph -> ch ); \
+         first difference: ( &W2 -> ph ) against ch"
+    );
+    // What `with` gave is shown, and the difference is told from what the parts before it bound.
+    let r = session.apply(&sylex(), "qed", "{ apply ~id with ~wph $ ps $ }");
+    assert_eq!(message(&r), "UnificationFailed: id concludes ( ps -> ps ), which does not match the goal ( ph -> ch ); first difference: ps against ph");
+    let r = session.apply(&sylex(), "qed", "{ apply ~id }");
+    assert!(message(&r).ends_with("first difference: ph against ch"), "{}", r);
+    // The work variables of the state keep their names, and fresh ones come after them.
+    let state = ok(&session.apply(&sylex(), "qed", "{ apply ~syl ? ? }"))["state"].clone();
+    let r = session.apply(&state, "s2", "{ apply ~ax-1 }");
+    assert!(message(&r).contains("ax-1 concludes ( &W2 -> ( &W3 -> &W2 ) ), which does not match the goal ( &W1 -> ch )"), "{}", r);
+}
+
+/// The path names each `apply` from the outermost, and the hypothesis it was proving; the goal
+/// is shown under what the hypotheses before it bound.
+#[test]
+fn a_nested_mismatch_gives_its_path() {
+    let mut session = Session::on(&fixture("step.mm"));
+    let tactic = "{ apply ~syl { apply ~id } { apply ~mp2 ? ? { apply ~syl { apply ~id } { apply ~ax-1 } } with ~wph $ ph $ ~wps $ ps $ } }";
+    let r = session.apply(&sylex(), "qed", tactic);
+    assert_eq!(r["error"]["kind"], json!("unification-failed"), "{}", r);
+    assert!(message(&r).ends_with("; path: syl hypothesis 2 > mp2 hypothesis 3 > syl hypothesis 2 > ax-1"), "{}", r);
+    assert!(message(&r).contains("does not match the goal ( ph -> ( ps -> ( ph -> ch ) ) )"), "{}", r);
+    // Through a library's tactics as well.
+    let library = "tactics inner ( @T ) { apply ~syl ! @T }";
+    let r = session.apply_with(&sylex(), "qed", "{ use inner { apply ~ax-1 } }", library);
+    assert!(message(&r).ends_with("path: syl hypothesis 2 > ax-1"), "{}", r);
+}
+
+/// A mismatch `try` recovers from is not reported.
+#[test]
+fn a_recovered_mismatch_is_not_reported() {
+    let mut session = Session::on(&fixture("step.mm"));
+    ok(&session.apply(&sylex(), "qed", "{ try { apply ~ax-1 } { apply ~syl ! ! } }"));
+    let r = session.apply(&sylex(), "qed", "{ try { apply ~ax-1 } { apply ~id } }");
+    assert_eq!((r["error"]["kind"].as_str(), message(&r)), (Some("no-match-found"), "NoMatchFound"));
+}

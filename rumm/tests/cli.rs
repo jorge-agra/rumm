@@ -514,3 +514,25 @@ fn id_from_the_first_two_axioms() {
         assert!(out.lines().any(|l| l == line), "{} missing in {}", line, out);
     }
 }
+
+/// 0802: a batch run reports an `apply` which doesn't fit its goal as a stepwise request does.
+#[test]
+fn a_mismatch_is_described_in_a_batch_run() {
+    let dir = std::env::temp_dir().join(format!("rumm-mismatch-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "load \"{}\"\nproof ~sylex {{ apply ~syl {{ apply ~id }} {{ apply ~syl {{ apply ~id }} {{ apply ~ax-1 }} }} }}\n",
+        fixtures().join("step.mm").display()
+    );
+    fs::write(dir.join("script.rmm"), script).unwrap();
+    let out = stdout(&rumm(&dir, &["--quiet", "script.rmm"]));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.contains(
+            "Failure: UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does not match the goal ( ph -> ch ); \
+             first difference: ( &W2 -> ph ) against ch; path: syl hypothesis 2 > syl hypothesis 2 > ax-1"
+        ),
+        "{}",
+        out
+    );
+}

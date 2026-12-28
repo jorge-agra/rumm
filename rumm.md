@@ -310,7 +310,15 @@ These last two options correspond to MMX's `fillSetvars` and `adoptDv`. In `rumm
 
 ## Failures
 
-When a proof cannot be built or exported, Rumm reports `Failure` for that proof and moves on to the next one. Typical causes are an open goal (`OpenGoals`), an unbound metavariable (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation missing the substitution for one of its variables (`While building proof using ax-mp: No substitution for wph`). Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
+When a proof cannot be built or exported, Rumm reports `Failure` for that proof and moves on to the next one. Typical causes are an open goal (`OpenGoals`), an unbound metavariable (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation missing the substitution for one of its variables (`While building proof using ax-mp: No substitution for wph`).
+
+When the theorem cited by an `apply` does not fit its goal, the message shows both, the first place where they differ, and where that `apply` is, from the outermost one:
+```
+Failure: UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does not match the goal ( ps -> ch ); first difference: ( &W2 -> ps ) against ch; path: syl hypothesis 2 > ax-1
+```
+Metavariables in the theorem's conclusion are the variables that nothing determined yet. The first difference takes into account what matching the parts before it determined (here, `&W1` is `ps`). An `apply` inside a `try`, `match` or `find` that fails as a whole is not described: the failure is then the one of the `try` (`NoMatchFound`).
+
+Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
 
 ## Theorems
 

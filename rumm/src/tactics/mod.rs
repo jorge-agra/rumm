@@ -11,6 +11,7 @@ mod find_hyp;
 mod find;
 mod use_script_tactics;
 mod use_tag;
+mod mismatch;
 mod scoped;
 
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub use find::Find;
 pub use find::FindDf;
 pub use use_script_tactics::UseScriptTactics;
 pub use use_tag::UseTag;
+pub use mismatch::Mismatch;
 pub use scoped::Scoped;
 
 use crate::context::Context;
@@ -49,6 +51,9 @@ pub enum TacticsError {
     /// No tactics of the library has the tag of a `usetag`.
     UnknownTag(String),
     UnificationFailed,
+    /// The conclusion of the statement cited by an `apply` doesn't unify with the goal. Reported
+    /// as an `UnificationFailed`, with the details (see `Failure::of_run`).
+    ApplyMismatch(Box<Mismatch>),
     /// The nesting of tactics exceeded the depth limit (see `Context::max_depth`).
     DepthLimitExceeded(usize),
     NoMatchFound,

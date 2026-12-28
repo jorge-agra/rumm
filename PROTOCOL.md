@@ -86,7 +86,7 @@ A failed request has `"ok": false` and `"proof": null`, and the server keeps run
 | `unknown-theorem`, `no-proof` | the label is not in the database, or there is no `tactic` and no `proof` line for it in the library |
 | `export` | the finished proof can't be written out (a citation lacks the substitution for one of its variables) |
 | `panic` | rumm panicked while handling the request. This is a bug; the server catches it and keeps running |
-| a tactics error, in kebab-case | the tactics failed: `no-match-found`, `unknown-tactics`, `unknown-tag` (no tactics has the tag of a `usetag`), `depth-limit-exceeded`, `distinct-variable`, `cited-after-goal`, `unresolved-metavariables`, `open-goals`, ... `message` is the error as rumm prints it |
+| a tactics error, in kebab-case | the tactics failed: `no-match-found`, `unknown-tactics`, `unknown-tag` (no tactics has the tag of a `usetag`), `depth-limit-exceeded`, `distinct-variable`, `cited-after-goal`, `unresolved-metavariables`, `open-goals`, ... `message` is the error as rumm prints it. For `unification-failed` from an `apply`, it gives the theorem, its conclusion, the goal, the first difference and the path of nested `apply` (see `rumm.md`) |
 
 ## The stepwise request: apply
 
