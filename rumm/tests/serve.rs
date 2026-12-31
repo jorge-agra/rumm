@@ -276,3 +276,94 @@ fn ellimc_on_setmm() {
     assert!(steps.iter().any(|s| s["label"].as_str().unwrap().starts_with("h") && s["ref"] == json!("limcval.j")));
     assert!(!r["proof"]["dv"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn path_includes_reload_on_one_connection_and_report_child_diagnostics() {
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    let dir = std::env::temp_dir().join(format!("rumm-includes-serve-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    let child = dir.join("sub/child.rmm");
+    fs::write(&root, "tactics base () { apply ~df-tru }\ninclude \"sub/child.rmm\"\nproof ~dftru { use included }\n").unwrap();
+    let valid = "load \"never-open-this.mm\"\nproof ~absent {\n apply ~unknown\n}\nproof ~dfinst { apply ~df-tru }\ntactics bad () { apply ~missing }\ntactics included () { use base }\n";
+    fs::write(&child, valid).unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_rumm")).args(["serve", "--db", &mini()])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input = process.stdin.take().unwrap();
+    let mut output = BufReader::new(process.stdout.take().unwrap());
+    let mut call = |mut request: Value| -> Value {
+        request["id"] = json!(1);
+        writeln!(input, "{request}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let request = json!({"method":"prove", "library":root, "theorem":"dftru"});
+    let r = call(request.clone());
+    assert_eq!(r["ok"], true, "{}", r);
+    let warnings = r["warnings"].as_array().unwrap();
+    for directive in ["load", "proof"] {
+        let matching: Vec<_> = warnings.iter().filter(|w| w.as_str().unwrap().contains(directive) && w.as_str().unwrap().contains("ignored")).collect();
+        assert_eq!(matching.len(), if directive == "proof" { 2 } else { 1 }, "{}", r);
+        assert!(matching.iter().all(|w| w.as_str().unwrap().contains("child.rmm")), "{}", r);
+    }
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("tactics bad skipped: the database has no ~missing")), "{}", r);
+    let r = call(json!({"method":"prove", "library":root, "theorem":"dfinst"}));
+    assert_eq!(r["error"]["kind"], "no-proof", "{}", r);
+    fs::write(&child, "tactics included () ?\n").unwrap();
+    let r = call(request.clone());
+    assert_eq!(r["ok"], false, "child is reread: {r}");
+    fs::write(&child, "include \"missing.rmm\"\n").unwrap();
+    let r = call(request.clone());
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+    let message = r["error"]["message"].as_str().unwrap();
+    assert!(message.contains("sub/missing.rmm") && message.contains("child.rmm:1"), "{}", r);
+    fs::write(&child, "include \"bad.rmm\"\n").unwrap();
+    fs::write(dir.join("sub/bad.rmm"), "\ntactics broken () { unknown }\n").unwrap();
+    let r = call(request.clone());
+    assert_eq!(r["error"]["kind"], "library-parse");
+    assert!(r["error"]["message"].as_str().unwrap().contains("bad.rmm:2"), "{}", r);
+    let root_text = fs::read_to_string(&root).unwrap();
+    for newline in ["\n", "\r\n"] {
+        // Include at EOF after 25 blank lines must point to line 26.
+        fs::write(&root, format!("{}include \"missing.rmm\"", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("{}:26:", root.display())), "{}", r);
+        assert!(message.contains(&dir.join("missing.rmm").display().to_string()), "{}", r);
+        fs::write(&root, format!("{}include", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        assert!(r["error"]["message"].as_str().unwrap().contains(&format!("{}:26:", root.display())), "{}", r);
+        fs::write(&root, &root_text).unwrap();
+        fs::write(dir.join("sub/bad.rmm"), format!("{}tactics broken () {{ unknown }}", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        assert!(r["error"]["message"].as_str().unwrap().contains(&format!("{}:26:", dir.join("sub/bad.rmm").display())), "{}", r);
+        fs::write(&child, valid).unwrap();
+        assert_eq!(call(request.clone())["ok"], true);
+        fs::write(&child, "include \"bad.rmm\"\n").unwrap();
+    }
+    fs::write(&child, valid).unwrap();
+    assert_eq!(call(request)["ok"], true);
+    // Text must refuse both readable and missing paths, relative and absolute.
+    assert!(Path::new("tests/fixtures/id.rmm").is_file());
+    for operand in ["tests/fixtures/id.rmm".to_string(), "tests/fixtures/no-such.rmm".to_string(), child.display().to_string(), dir.join("missing.rmm").display().to_string()] {
+        let r = call(json!({"method":"prove", "library_text":format!("include \"{operand}\""), "theorem":"dftru", "tactic":"{ apply ~df-tru }"}));
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.contains("include requires a file library") && message.contains("use library"), "{}", r);
+        assert!(!message.contains("cannot include"), "{}", r);
+    }
+    drop(call);
+    drop(input);
+    assert!(process.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}

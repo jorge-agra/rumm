@@ -176,6 +176,10 @@ impl Engine {
 
         let db = self.db.with_letters(letters.clone());
         let script = self.load_script_on(&db, &request.library, warnings)?;
+        for (&letter, &index) in &script.highest {
+            let slot = highest.entry(letter).or_insert(0);
+            *slot = (*slot).max(index);
+        }
         let tactics = self.parse_tactic_on(&db, &request.tactic)?;
 
         let (theorem, steps) = read_state(&db, &request.state)?;

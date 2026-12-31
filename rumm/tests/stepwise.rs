@@ -608,3 +608,47 @@ fn a_recovered_mismatch_is_not_reported() {
     let r = session.apply(&sylex(), "qed", "{ try { apply ~ax-1 } { apply ~id } }");
     assert_eq!((r["error"]["kind"].as_str(), message(&r)), (Some("no-match-found"), "NoMatchFound"));
 }
+
+#[test]
+fn path_includes_advance_goals_and_contribute_all_fresh_name_maxima() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("rumm-includes-apply-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    let child = dir.join("sub/child.rmm");
+    fs::write(&root, "tactics low () { match goal $ &W1 $ ? }\ninclude \"sub/middle.rmm\"\n").unwrap();
+    fs::write(dir.join("sub/middle.rmm"), "include \"child.rmm\"\n").unwrap();
+    fs::write(&child, "load \"never-open-this.mm\"\nproof ~absent {\n apply ~unknown\n}\nproof ~sylex ?\ntactics bad () { apply ~missing }\ntactics reserve () { match goal $ &W3 $ ? }\ntactics advance () { apply ~syl ? ? }\n").unwrap();
+    let mut session = Session::on(&fixture("step.mm"));
+    let request = json!({"method":"apply", "library":root, "state":sylex(), "goal":"qed", "tactic":"{ match goal $ ( &W2 -> ch ) $ { use advance } }"});
+    let r = session.call(request.clone());
+    ok(&r);
+    assert_eq!(exprs(&r["open"]), ["|- ( ph -> &W4 )", "|- ( &W4 -> ch )"]);
+    let warnings = r["warnings"].as_array().unwrap();
+    for directive in ["load", "proof"] {
+        let matching: Vec<_> = warnings.iter().filter(|w| w.as_str().unwrap().contains(directive) && w.as_str().unwrap().contains("ignored")).collect();
+        assert_eq!(matching.len(), if directive == "proof" { 2 } else { 1 }, "{}", r);
+        assert!(matching.iter().all(|w| w.as_str().unwrap().contains("child.rmm")), "{}", r);
+    }
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("tactics bad skipped: the database has no ~missing")), "{}", r);
+    let mut larger = request.clone();
+    // Keep a valid state and put the larger work variable in its open goal.
+    larger["state"] = json!({"theorem":null,"dv":[],"steps":[step("qed", "|- ( &W8 -> ch )", None, &[])]});
+    let r = session.call(larger);
+    ok(&r);
+    assert_eq!(exprs(&r["open"]), ["|- ( &W8 -> &W9 )", "|- ( &W9 -> ch )"]);
+    let mut larger = request;
+    larger["tactic"] = json!("{ match goal $ ( &W12 -> ch ) $ { use advance } }");
+    let r = session.call(larger);
+    ok(&r);
+    assert_eq!(exprs(&r["open"]), ["|- ( ph -> &W13 )", "|- ( &W13 -> ch )"]);
+    assert!(Path::new("tests/fixtures/id.rmm").is_file());
+    for operand in ["tests/fixtures/id.rmm".to_string(), "tests/fixtures/no-such.rmm".to_string(), child.display().to_string(), dir.join("missing.rmm").display().to_string()] {
+        let r = session.apply_with(&sylex(), "qed", "{ apply ~syl ? ? }", &format!("include \"{operand}\""));
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.contains("include requires a file library") && message.contains("use library"), "{}", r);
+        assert!(!message.contains("cannot include"), "{}", r);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

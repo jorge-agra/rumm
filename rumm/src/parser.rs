@@ -7,7 +7,6 @@ use logos::{Lexer, Logos};
 use metamath_rs::Label;
 use std::fmt::Display;
 use std::fmt::Formatter;
-use std::ops::ControlFlow;
 
 // TODO in order to provide line number errors, I think we would need to implement Logos::Source...
 // OR we add a token for newlines, which we use to count the line, and the position of the last line start :)
@@ -155,6 +154,10 @@ pub struct Parser<'a> {
     debug: bool,
     /// `load` directives are skipped (with a warning) instead of reloading the database.
     ignore_load: bool,
+    loaded: bool,
+    pub file_library: bool,
+    child: bool,
+    visited: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>>>,
     /// While a tactics definition is read: the labels it cites which the database lacks.
     /// `None` elsewhere, where such a label is an error.
     missing_labels: Option<Vec<String>>,
@@ -165,11 +168,6 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    // pub fn from_file(filename: &'a str) -> Result<Self> {
-    //     let data = read_to_string(filename).with_context(|| format!("could not read file `{}`", filename))?;
-    //     Ok(Self::from_str(filename.to_string(), &data))
-    // }
-
     pub fn from_str(filename: String, str: &'a str) -> Self {
         let db = Db::default();
         // The metavariables the script uses are declared when it loads its database.
@@ -181,6 +179,10 @@ impl<'a> Parser<'a> {
             db,
             debug: true,
             ignore_load: false,
+            loaded: false,
+            file_library: true,
+            child: false,
+            visited: Default::default(),
             missing_labels: None,
             warnings: Vec::new(),
             highest,
@@ -199,6 +201,10 @@ impl<'a> Parser<'a> {
             db,
             debug: true,
             ignore_load,
+            loaded: true,
+            file_library: false,
+            child: false,
+            visited: Default::default(),
             missing_labels: None,
             warnings: Vec::new(),
             highest,
@@ -263,7 +269,7 @@ impl<'a> Parser<'a> {
         if missing.is_empty() {
             return Ok(Some(definition));
         }
-        self.warnings.push(format!("tactics {} skipped: the database has no {}", definition.name, missing.join(", ")));
+        self.warnings.push(format!("{}: tactics {} skipped: the database has no {}", self.filename, definition.name, missing.join(", ")));
         Ok(None)
     }
 
@@ -562,20 +568,55 @@ impl<'a> Parser<'a> {
                     let filename = self.parse_string_constant()?;
                     if self.ignore_load {
                         self.warnings.push(format!("load \"{}\" ignored: the database of this process is in force", filename));
+                        if let Some(warning) = self.warnings.last_mut() { *warning = format!("{}: {}", self.filename, warning); }
                     } else {
-                        self.db.parse(&filename)?; // TODO map_err to add the location of the error
+                        self.db.parse(&filename)?; // Root load resolution remains process-relative.
+                        self.loaded = true;
                     }
                 }
-                // Some(Token::IncludeKeyword) => {
-                //     let filename = self.parse_string_constant()?;
-                //     let mut parser = Self::from_file(&filename)?;
-                //     parser.parse_commands(tactics_definitions, proof_definitions).with_context(|| format!("When parsing {}", filename))?;
-                // }
+                Some(Token::IncludeKeyword) => {
+                    let location = self.location();
+                    // Text libraries are refused before even resolving the operand.
+                    if !self.file_library {
+                        return Err(Error::Include { location, message: "include requires a file library; use library instead of library_text".into() });
+                    }
+                    if !self.loaded {
+                        return Err(Error::Include { location, message: "put load before include".into() });
+                    }
+                    let operand = self.parse_string_constant()?;
+                    let path = std::path::Path::new(&self.filename).parent().unwrap_or(std::path::Path::new(".")).join(&operand);
+                    let canonical = std::fs::canonicalize(&path).map_err(|e| Error::Include {
+                        location: location.clone(), message: format!("cannot include {}: {}", path.display(), e),
+                    })?;
+                    if !self.visited.borrow_mut().insert(canonical.clone()) {
+                        self.warnings.push(format!("{}:{}: {} already included", location.filename, location.line_number, canonical.display()));
+                        continue;
+                    }
+                    let text = std::fs::read_to_string(&canonical).map_err(|e| Error::Include {
+                        location, message: format!("cannot include {}: {}", path.display(), e),
+                    })?;
+                    let mut child = Parser::with_db(canonical.to_string_lossy().into_owned(), &text, self.db.clone(), true)?;
+                    child.file_library = true;
+                    child.child = true;
+                    child.visited = self.visited.clone();
+                    let result = child.parse_commands(tactics_definitions, proof_definitions);
+                    self.warnings.extend(child.warnings);
+                    for (letter, index) in child.highest {
+                        let slot = self.highest.entry(letter).or_insert(0);
+                        *slot = (*slot).max(index);
+                    }
+                    result?;
+                }
                 Some(Token::TacticsKeyword) => {
                     tactics_definitions.extend(self.parse_tactics_definition()?);
                 }
                 Some(Token::ProofKeyword) => {
-                    proof_definitions.push(ProofDefinition::parse(self)?);
+                    if self.child {
+                        self.warnings.push(format!("{}:{}: proof ignored: included files contribute only tactics", self.filename, self.location().line_number));
+                        self.skip_child_proof();
+                    } else {
+                        proof_definitions.push(ProofDefinition::parse(self)?);
+                    }
                 }
                 Some(token) => {
                     return Err(self.parse_error(
@@ -590,9 +631,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Skip tokens without resolving labels or parsing formulas. Braces may span lines.
+    fn skip_child_proof(&mut self) {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek_token() {
+            if depth == 0 && matches!(token, Token::LoadKeyword | Token::IncludeKeyword | Token::TacticsKeyword | Token::ProofKeyword | Token::ImportKeyword) {
+                break;
+            }
+            match self.next_token() {
+                Some(Token::CurlyBracketOpen) => depth += 1,
+                Some(Token::CurlyBracketClose) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+
     pub fn parse_script(&mut self) -> Result<Script> {
         let mut tactics_definitions = Vec::new();
         let mut proof_definitions = Vec::new();
+        if self.file_library {
+            if let Ok(path) = std::fs::canonicalize(&self.filename) {
+                self.visited.borrow_mut().insert(path);
+            }
+        }
         self.parse_commands(&mut tactics_definitions, &mut proof_definitions)?;
         let mut script = Script::new(
             self.db.clone(),
@@ -608,26 +669,32 @@ impl<'a> Parser<'a> {
         let filename = self.filename.clone();
         let span = self.lexer.span();
         let source = self.lexer.source();
-        if let ControlFlow::Break((line_number, line_start, line)) = source.lines().try_fold((1, 0, ""), |(l, s, _), line| {
-            if s + line.len() + 1 > span.start { ControlFlow::Break((l, s, line)) }
-            else { ControlFlow::Continue((l+1, s+line.len()+1, line)) }
-            }) {
-                Location {
+        let mut line_number = 1;
+        let mut line_start = 0;
+        // Keep terminators while counting bytes: lines() strips both bytes of CRLF.
+        for line in source.split_inclusive('\n') {
+            if span.start < line_start + line.len() || !line.ends_with('\n') {
+                let line = line.strip_suffix("\r\n")
+                    .or_else(|| line.strip_suffix('\n')).unwrap_or(line);
+                return Location {
                     filename,
                     line_number,
                     line: line.to_string(),
                     start: span.start - line_start,
                     end: span.end - line_start,
-                }
-            } else {
-                Location {
-                    filename,
-                    line: "".to_string(),
-                    line_number: 1,
-                    start: 0,
-                    end: 0,
-                }
+                };
             }
+            line_start += line.len();
+            line_number += 1;
+        }
+        // EOF after a terminator belongs to the next (empty) line.
+        Location {
+            filename,
+            line: String::new(),
+            line_number,
+            start: span.start - line_start,
+            end: span.end - line_start,
+        }
     }
 
     pub fn parse_error(&self, expected: &str, found: Token) -> Error {

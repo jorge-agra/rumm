@@ -9,7 +9,7 @@ use typed_arena::Arena;
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Location {
     pub filename: String,
     pub line: String,
@@ -35,6 +35,8 @@ impl Location {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{message}")]
+    Include { location: Location, message: String },
     #[error("I/O Error: {0}")]
     IoError(#[from] std::io::Error),
     #[error("Cannot read {0}: {1}")]
@@ -98,6 +100,7 @@ impl Error {
     /// source (I/O, database diagnostics) carry their file in the message instead.
     fn location(&self) -> Option<&Location> {
         match self {
+            Error::Include { location, .. } => Some(location),
             Error::IoError(_) => None,
             Error::FileError(_, _) => None,
             Error::DBError(_, _) => None,

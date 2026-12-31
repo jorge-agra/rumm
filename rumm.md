@@ -16,7 +16,7 @@ A tactics script without parameters may carry *tags*, which [`usetag`](#the-uset
 ```
 tactics <tactics name> () tags [<tag>, ..., <tag>] <tactics>
 ```
-A tactics script that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. Any other error in the file, or an unknown label in a `proof`, still stops Rumm from loading it.
+A tactics script that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. Any other error in the file, or an unknown label in a root `proof`, still stops Rumm from loading it.
 
 Tactics scripts allow modularity. Common proof schemes can be described in script tactics, and reused in several proofs, or as sub-tactics.
 
@@ -28,6 +28,51 @@ In addition, the `load` keyword tells the program to load the specified MM datab
 ```
 load <filename>
 ```
+
+## Including tactics files
+
+`include "<path>"` expands another `.rmm` file's tactics at that point in source order.
+For example, from the repository root, create these three files and run `rumm example.rmm`:
+
+```rmm
+// example.rmm
+load "rumm/tests/fixtures/mini.mm"
+tactics base () { apply ~df-tru }
+include "lib/middle.rmm"
+proof ~dftru { use shared }
+
+// lib/middle.rmm
+include "nested/tactics.rmm"
+
+// lib/nested/tactics.rmm
+tactics shared () { use base }
+```
+
+Each include operand is relative to the file containing it; absolute operands also work.
+Root `load` paths keep their existing process-relative meaning. In batch, put a successful
+`load` before the first include (`put load before include` otherwise). A path library in
+`rumm serve` already has the process database and needs no load.
+
+Canonical paths are visited once per root parse, starting with the root. Cycles and duplicate
+includes are skipped with an `already included` warning naming the path. Child definitions
+replace earlier root definitions; later root definitions replace child definitions. Replacement
+keeps the original dictionary position and uses the replacement's tags for `usetag`.
+
+Every child `load` is ignored with a warning; it never opens or changes the database. Every
+child `proof` is ignored with a warning, including multiline proofs and proofs of unknown
+labels: no proof label is resolved. Only root proofs run in batch or supply a missing tactic
+for `prove`. A child tactic citing a missing label is skipped with a warning such as
+`child.rmm: tactics bad skipped: the database has no ~missing`. Other child syntax errors
+fail the root parse before batch proofs run. Include errors name the attempted path, including
+file and one-based directive line; nested syntax errors name the child and its error line.
+Batch warnings go to stderr; both serve methods return them in `warnings`.
+
+For both `prove` and `apply`, use the `library` path field for includes. `library_text` rejects
+all includes, relative or absolute, before any filesystem lookup, with
+`include requires a file library; use library instead of library_text`. Joined text libraries
+(including personal RUMM_LIBRARY files joined by consumers) must be self-contained.
+`import` stays reserved and rejected. Work-variable numbering accounts for the complete
+included library, alongside the request state and tactic in `apply`.
 
 ## Metavariables
 

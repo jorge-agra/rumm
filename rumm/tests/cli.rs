@@ -536,3 +536,116 @@ fn a_mismatch_is_described_in_a_batch_run() {
         out
     );
 }
+
+#[test]
+fn includes_expand_in_order_share_the_database_and_skip_child_commands() {
+    let dir = std::env::temp_dir().join(format!("rumm-includes-cli-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    let child = dir.join("sub/child.rmm");
+    fs::write(&child, r#"include "../root.rmm"
+load "never-open-this.mm"
+proof ~absent {
+    apply ~also-absent
+    { use nonexistent }
+}
+proof ~dfinst { apply ~df-tru }
+tactics bad () { apply ~missing }
+tactics selected () tags [child] { use base }
+tactics contender () tags [child] ?
+tactics later () tags [old] ?
+"#).unwrap();
+    fs::write(dir.join("absolute.rmm"), "tactics absolute () { apply ~df-tru }\n").unwrap();
+    fs::write(&root, format!(r#"load "{}"
+tactics base () {{ apply ~df-tru }}
+tactics selected () tags [old] ?
+include "sub/child.rmm"
+tactics later () tags [later] {{ use base }}
+include "sub/../sub/child.rmm"
+include "{}"
+proof ~dftru {{ use selected }}
+proof ~dftru {{ usetag child }}
+proof ~dftru {{ usetag later }}
+proof ~dftru {{ use absolute }}
+"#, fixtures().join("mini.mm").display(), dir.join("absolute.rmm").display())).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    let out = stdout(&output);
+    let err = stderr(&output);
+    assert!(output.status.success(), "{}{}", out, err);
+    assert_eq!(outcomes(&out), vec!["Success"; 4], "{}", out);
+    assert!(!out.contains("Proof for \"dfinst\""), "{}", out);
+    assert!(out.contains("Trying selected"), "{}", out);
+    assert!(!out.contains("Trying contender"), "{}", out);
+    for directive in ["load", "proof"] {
+        let warnings: Vec<_> = err.lines().filter(|l| l.contains(directive) && l.contains("ignored")).collect();
+        assert_eq!(warnings.len(), if directive == "proof" { 2 } else { 1 }, "{}", err);
+        assert!(warnings.iter().all(|l| l.contains("child.rmm")), "{}", err);
+    }
+    assert!(err.contains("child.rmm: tactics bad skipped: the database has no ~missing"), "{}", err);
+    for path in [&root, &child] {
+        assert_eq!(err.lines().filter(|l| l.ends_with(&format!("{} already included", fs::canonicalize(path).unwrap().display()))).count(), 1, "{}", err);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn include_errors_name_the_directive_and_nested_source_before_proofs_run() {
+    let dir = std::env::temp_dir().join(format!("rumm-include-errors-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    fs::write(&root, "include \"missing.rmm\"\n").unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(stderr(&output).contains("put load before include"));
+    let prefix = format!("load \"{}\"\nproof ~dftru {{ apply ~df-tru }}\n", fixtures().join("mini.mm").display());
+    fs::write(&root, format!("{prefix}include \"missing.rmm\"\n")).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(err.contains("missing.rmm") && err.contains(root.to_str().unwrap()) && err.contains(":3"), "{}", err);
+    assert!(outcomes(&stdout(&output)).is_empty());
+    fs::write(&root, format!("{prefix}include \"sub/child.rmm\"\n")).unwrap();
+    fs::write(dir.join("sub/child.rmm"), "include \"bad.rmm\"\n").unwrap();
+    fs::write(dir.join("sub/bad.rmm"), "\ntactics broken () { unknown }\n").unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    let err = stderr(&output);
+    assert!(!output.status.success());
+    assert!(err.contains("bad.rmm:2") || (err.contains("bad.rmm") && err.contains("2 |")), "{}", err);
+    assert!(outcomes(&stdout(&output)).is_empty());
+    // Long CRLF prefixes used to undercount offsets and even fall back to line 1.
+    for newline in ["\n", "\r\n"] {
+        let prefix = format!("{}{}", prefix.replace('\n', newline), newline.repeat(25));
+        fs::write(&root, format!("{prefix}include \"missing.rmm\"")).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        let err = stderr(&output);
+        assert!(!output.status.success());
+        assert!(err.contains(&format!("{}:28:", root.display())), "{}", err);
+        assert!(err.contains(&dir.join("missing.rmm").display().to_string()), "{}", err);
+        assert!(outcomes(&stdout(&output)).is_empty());
+        fs::write(&root, format!("{prefix}include")).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(&format!("{}:28:", root.display())), "{}", stderr(&output));
+        assert!(outcomes(&stdout(&output)).is_empty());
+        fs::write(&root, format!("{prefix}include \"sub/child.rmm\"")).unwrap();
+        fs::write(dir.join("sub/bad.rmm"), format!("{}tactics broken () {{ unknown }}", newline.repeat(25))).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        let err = stderr(&output);
+        assert!(!output.status.success());
+        assert!(err.contains(&format!("{}:26:", dir.join("sub/bad.rmm").display())), "{}", err);
+        assert!(outcomes(&stdout(&output)).is_empty());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_fresh_names_follow_the_included_maximum() {
+    let dir = std::env::temp_dir().join(format!("rumm-include-fresh-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("child.rmm"), "tactics reserve () { match goal $ &W3 $ ? }\ntactics advance () { apply ~syl { apply ~id } { apply ~syl { apply ~id } { apply ~ax-1 } } }\n").unwrap();
+    let root = dir.join("root.rmm");
+    fs::write(&root, format!("load \"{}\"\ninclude \"child.rmm\"\ntactics low () {{ match goal $ &W1 $ ? }}\nproof ~sylex {{ use advance }}\n", fixtures().join("step.mm").display())).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("&W4"), "{}", stdout(&output));
+    fs::remove_dir_all(dir).unwrap();
+}
