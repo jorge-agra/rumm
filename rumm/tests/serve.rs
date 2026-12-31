@@ -326,6 +326,31 @@ fn path_includes_reload_on_one_connection_and_report_child_diagnostics() {
     let r = call(request.clone());
     assert_eq!(r["error"]["kind"], "library-parse");
     assert!(r["error"]["message"].as_str().unwrap().contains("bad.rmm:2"), "{}", r);
+    let root_text = fs::read_to_string(&root).unwrap();
+    for newline in ["\n", "\r\n"] {
+        // Include at EOF after 25 blank lines must point to line 26.
+        fs::write(&root, format!("{}include \"missing.rmm\"", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("{}:26:", root.display())), "{}", r);
+        assert!(message.contains(&dir.join("missing.rmm").display().to_string()), "{}", r);
+        fs::write(&root, format!("{}include", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        assert!(r["error"]["message"].as_str().unwrap().contains(&format!("{}:26:", root.display())), "{}", r);
+        fs::write(&root, &root_text).unwrap();
+        fs::write(dir.join("sub/bad.rmm"), format!("{}tactics broken () {{ unknown }}", newline.repeat(25))).unwrap();
+        let r = call(request.clone());
+        assert_eq!(r["ok"], false, "{}", r);
+        assert_eq!(r["error"]["kind"], "library-parse", "{}", r);
+        assert!(r["error"]["message"].as_str().unwrap().contains(&format!("{}:26:", dir.join("sub/bad.rmm").display())), "{}", r);
+        fs::write(&child, valid).unwrap();
+        assert_eq!(call(request.clone())["ok"], true);
+        fs::write(&child, "include \"bad.rmm\"\n").unwrap();
+    }
     fs::write(&child, valid).unwrap();
     assert_eq!(call(request)["ok"], true);
     // Text must refuse both readable and missing paths, relative and absolute.

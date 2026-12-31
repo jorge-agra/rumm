@@ -611,6 +611,29 @@ fn include_errors_name_the_directive_and_nested_source_before_proofs_run() {
     assert!(!output.status.success());
     assert!(err.contains("bad.rmm:2") || (err.contains("bad.rmm") && err.contains("2 |")), "{}", err);
     assert!(outcomes(&stdout(&output)).is_empty());
+    // Long CRLF prefixes used to undercount offsets and even fall back to line 1.
+    for newline in ["\n", "\r\n"] {
+        let prefix = format!("{}{}", prefix.replace('\n', newline), newline.repeat(25));
+        fs::write(&root, format!("{prefix}include \"missing.rmm\"")).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        let err = stderr(&output);
+        assert!(!output.status.success());
+        assert!(err.contains(&format!("{}:28:", root.display())), "{}", err);
+        assert!(err.contains(&dir.join("missing.rmm").display().to_string()), "{}", err);
+        assert!(outcomes(&stdout(&output)).is_empty());
+        fs::write(&root, format!("{prefix}include")).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(&format!("{}:28:", root.display())), "{}", stderr(&output));
+        assert!(outcomes(&stdout(&output)).is_empty());
+        fs::write(&root, format!("{prefix}include \"sub/child.rmm\"")).unwrap();
+        fs::write(dir.join("sub/bad.rmm"), format!("{}tactics broken () {{ unknown }}", newline.repeat(25))).unwrap();
+        let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+        let err = stderr(&output);
+        assert!(!output.status.success());
+        assert!(err.contains(&format!("{}:26:", dir.join("sub/bad.rmm").display())), "{}", err);
+        assert!(outcomes(&stdout(&output)).is_empty());
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

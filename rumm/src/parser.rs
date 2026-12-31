@@ -7,7 +7,6 @@ use logos::{Lexer, Logos};
 use metamath_rs::Label;
 use std::fmt::Display;
 use std::fmt::Formatter;
-use std::ops::ControlFlow;
 
 // TODO in order to provide line number errors, I think we would need to implement Logos::Source...
 // OR we add a token for newlines, which we use to count the line, and the position of the last line start :)
@@ -670,26 +669,32 @@ impl<'a> Parser<'a> {
         let filename = self.filename.clone();
         let span = self.lexer.span();
         let source = self.lexer.source();
-        if let ControlFlow::Break((line_number, line_start, line)) = source.lines().try_fold((1, 0, ""), |(l, s, _), line| {
-            if s + line.len() + 1 > span.start { ControlFlow::Break((l, s, line)) }
-            else { ControlFlow::Continue((l+1, s+line.len()+1, line)) }
-            }) {
-                Location {
+        let mut line_number = 1;
+        let mut line_start = 0;
+        // Keep terminators while counting bytes: lines() strips both bytes of CRLF.
+        for line in source.split_inclusive('\n') {
+            if span.start < line_start + line.len() || !line.ends_with('\n') {
+                let line = line.strip_suffix("\r\n")
+                    .or_else(|| line.strip_suffix('\n')).unwrap_or(line);
+                return Location {
                     filename,
                     line_number,
                     line: line.to_string(),
                     start: span.start - line_start,
                     end: span.end - line_start,
-                }
-            } else {
-                Location {
-                    filename,
-                    line: "".to_string(),
-                    line_number: 1,
-                    start: 0,
-                    end: 0,
-                }
+                };
             }
+            line_start += line.len();
+            line_number += 1;
+        }
+        // EOF after a terminator belongs to the next (empty) line.
+        Location {
+            filename,
+            line: String::new(),
+            line_number,
+            start: span.start - line_start,
+            end: span.end - line_start,
+        }
     }
 
     pub fn parse_error(&self, expected: &str, found: Token) -> Error {
