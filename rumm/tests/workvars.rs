@@ -264,3 +264,137 @@ fn an_apply_request_may_fill_setvars_and_adopt_dv() {
     ok(&r);
     assert_eq!(r["state"]["dv"], json!([["ph", "x"]]), "{}", r);
 }
+
+/// `!` binds the goal's work variables to match a subgoal, as it does for a hypothesis: `find`
+/// adds the instance of `ax-1` it found as a subgoal, which the goal `( &W1 -> ( ch -> ps ) )`
+/// unifies with by binding `&W1` to `ps`.
+#[test]
+fn the_hypothesis_tactic_binds_work_variables_to_match_a_subgoal() {
+    let mut session = Session::on("step.mm");
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- ( &W1 -> ( ch -> ps ) )", None, &[])] });
+    let r = session.apply(&state, "qed", "{ find ! $ ( ps -> ( ch -> ps ) ) $ ! }");
+    ok(&r);
+    assert_eq!(step_of(&r["state"], "qed")["ref"], json!("ax-1"), "{}", r);
+    assert_eq!(step_of(&r["state"], "qed")["expr"], json!("|- ( ps -> ( ch -> ps ) )"), "{}", r);
+    assert_eq!(r["proved"], json!(true), "{}", r);
+}
+
+/// The library of the backtracking tests: `id` comes first, and binds a goal's `&W1` too early.
+const EARLY: &str = "tactics early () { try { apply ~id } ! }";
+
+fn chain(goal: &str, hypotheses: &[&str]) -> Value {
+    let mut steps: Vec<Value> =
+        hypotheses.iter().enumerate().map(|(i, h)| step(&format!("h{}", i + 1), h, Some(&format!("x.{}", i + 1)), &[])).collect();
+    steps.push(step("qed", goal, None, &[]));
+    json!({ "theorem": null, "dv": [], "steps": steps })
+}
+
+/// 0757: `early` proves `( ph -> &W1 )` by `id`, which leaves `( ph -> ch )` for `!`. `apply`
+/// goes back to it for its next alternative, which binds `&W1` to `ps`.
+#[test]
+fn apply_goes_back_to_a_hypothesis_which_bound_a_work_variable_too_early() {
+    let mut session = Session::on("step.mm");
+    let state = chain("|- ( ph -> ch )", &["|- ( ph -> ps )", "|- ( ps -> ch )"]);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use early } ! }", EARLY);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+    assert_eq!(step_of(&r["state"], "qed")["hyps"], json!(["1", "2"]), "{}", r);
+    // The binding given explicitly.
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use early } ! with ~wps $ ps $ }", EARLY);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+    // Nothing fails after `early` here: its first proof is kept, and the goal is back.
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use early } ? }", EARLY);
+    assert_eq!(exprs(&ok(&r)["open"]), ["|- ( ph -> ch )"], "{}", r);
+    // One step at a time, the second goal first.
+    let r = session.apply(&state, "qed", "{ apply ~syl ? ? }");
+    let r = session.apply(&ok(&r)["state"].clone(), "s2", "!");
+    let r = session.apply_with(&ok(&r)["state"].clone(), "s1", "{ use early }", EARLY);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+}
+
+/// The binding to undo may be made one `apply` above the failure, or below the hypothesis which
+/// is proved again.
+#[test]
+fn apply_goes_back_through_nested_applications() {
+    let mut session = Session::on("step.mm");
+    let state = chain("|- ( ph -> th )", &["|- ( ph -> ps )", "|- ( ps -> ch )", "|- ( ch -> th )"]);
+    for tactic in ["{ apply ~syl { use early } { apply ~syl { use early } ! } }", "{ apply ~syl { apply ~syl { use early } { use early } } ! }"] {
+        let r = session.apply_with(&state, "qed", tactic, EARLY);
+        assert_eq!(ok(&r)["proved"], json!(true), "{}: {}", tactic, r);
+    }
+}
+
+/// When no alternative works, the error and the state are those of the first failure.
+#[test]
+fn a_failure_no_alternative_avoids_is_reported_as_the_first_one() {
+    let mut session = Session::on("step.mm");
+    let state = chain("|- ( ph -> ch )", &["|- ( ph -> ps )", "|- ( th -> ch )"]);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use early } ! }", EARLY);
+    assert_eq!(r["error"]["kind"], json!("no-match-found"), "{}", r);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use early } { apply ~ax-1 } }", EARLY);
+    assert_eq!(r["error"]["kind"], json!("unification-failed"), "{}", r);
+    assert_eq!(r["state"], state);
+}
+
+/// The table of 0757 on set.mm with `set.rmm`'s `deduction`, gated on `RUMM_SETMM`.
+#[test]
+fn deduction_does_not_commit_to_an_unusable_binding_on_setmm() {
+    let Ok(setmm) = std::env::var("RUMM_SETMM") else {
+        println!("skipped: RUMM_SETMM not set");
+        return;
+    };
+    let mut session = Session { engine: Engine::load(&setmm).unwrap() };
+    let rmm = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../set.rmm")).unwrap();
+    let library = &rmm[..rmm.find("\nproof ").unwrap()];
+    let state = chain("|- ( ( ph /\\ ps ) -> ch )", &["|- ( ps -> ch )"]);
+    for tactic in ["{ apply ~syl { use deduction } ! }", "{ apply ~syl { use deduction } ! with ~wps $ ps $ }"] {
+        let r = session.apply_with(&state, "qed", tactic, library);
+        assert_eq!(ok(&r)["proved"], json!(true), "{}: {}", tactic, r);
+    }
+    let r = session.apply_with(&state, "qed", "{ apply ~syl { use deduction } ? }", library);
+    assert_eq!(exprs(&ok(&r)["open"]), ["|- ( ( ph /\\ ps ) -> ch )"], "{}", r);
+    let r = session.apply(&state, "qed", "{ apply ~syl ? ? }");
+    let r = session.apply(&ok(&r)["state"].clone(), "s2", "!");
+    let r = session.apply_with(&ok(&r)["state"].clone(), "s1", "{ use deduction }", library);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+}
+
+/// 0758: a `$d` failure on a variable whose value was inferred names the value, and how to give
+/// another; one between given values does not.
+#[test]
+fn a_distinct_variable_failure_tells_an_inferred_value_from_a_given_one() {
+    let mut session = Session::on("dv.mm");
+    let state = json!({ "theorem": null, "dv": [], "steps": [step("qed", "|- ( ps -> ( x = y -> A. x x = y ) )", None, &[])] });
+    let message = |r: &Value| {
+        assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+        r["error"]["message"].as_str().unwrap().to_string()
+    };
+    let inferred = message(&session.apply(&state, "qed", "{ apply ~ax-mp { apply ~ax-5 } { apply ~ax-1 } }"));
+    assert!(inferred.contains("ph was inferred as x = y"), "{}", inferred);
+    assert!(inferred.contains("cite ax-5 using `with ~wph $ ... $`"), "{}", inferred);
+    // The same values, both given.
+    let given = message(&session.apply(&state, "qed", "{ apply ~ax-mp { apply ~ax-5 with ~wph $ x = y $ ~vx $ x $ } { apply ~ax-1 } }"));
+    assert!(!given.contains("inferred"), "{}", given);
+}
+
+/// The case of 0758 on set.mm with `set.rmm`'s `equality`, gated on `RUMM_SETMM`.
+#[test]
+fn an_inferred_value_which_violates_dv_is_named_on_setmm() {
+    let Ok(setmm) = std::env::var("RUMM_SETMM") else {
+        println!("skipped: RUMM_SETMM not set");
+        return;
+    };
+    let mut session = Session { engine: Engine::load(&setmm).unwrap() };
+    let rmm = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../set.rmm")).unwrap();
+    let library = &rmm[..rmm.find("\nproof ").unwrap()];
+    let state = chain("|- ( ph -> E. x e. B x = C )", &["|- ( ph -> A e. B )", "|- ( ph -> A = C )"]);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ? { apply ~rspcev { use equality } } }", library);
+    assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+    let message = r["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ps was inferred as x = C") && message.contains("with ~wps"), "{}", message);
+    // A value given explicitly carries no suggestion; the right one succeeds.
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ? { apply ~rspcev { use equality } with ~wps $ x = C $ } }", library);
+    assert_eq!(r["error"]["kind"], json!("distinct-variable"), "{}", r);
+    assert!(!r["error"]["message"].as_str().unwrap().contains("inferred"), "{}", r);
+    let r = session.apply_with(&state, "qed", "{ apply ~syl2anc ! ! { apply ~rspcev { use equality } with ~wps $ A = C $ } }", library);
+    assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+}

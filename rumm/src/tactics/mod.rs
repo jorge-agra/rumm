@@ -10,6 +10,8 @@ mod r#try;
 mod find_hyp;
 mod find;
 mod use_script_tactics;
+mod use_tag;
+mod mismatch;
 mod scoped;
 
 use std::sync::Arc;
@@ -27,6 +29,8 @@ pub use find_hyp::FindHyp;
 pub use find::Find;
 pub use find::FindDf;
 pub use use_script_tactics::UseScriptTactics;
+pub use use_tag::UseTag;
+pub use mismatch::Mismatch;
 pub use scoped::Scoped;
 
 use crate::context::Context;
@@ -44,10 +48,18 @@ pub type Proved = (ProofStep, Subst);
 pub enum TacticsError {
     Skipped,
     UnknownTactics(String),
+    /// No tactics of the library has the tag of a `usetag`.
+    UnknownTag(String),
     UnificationFailed,
+    /// The conclusion of the statement cited by an `apply` doesn't unify with the goal. Reported
+    /// as an `UnificationFailed`, with the details (see `Failure::of_run`).
+    ApplyMismatch(Box<Mismatch>),
     /// The nesting of tactics exceeded the depth limit (see `Context::max_depth`).
     DepthLimitExceeded(usize),
     NoMatchFound,
+    /// The proof found has bindings the rest of the proof already failed with (see
+    /// `Context::rejecting`): `try` moves on, but `find` does not look for another candidate.
+    Rejected,
     /// The citation would violate a `$d` constraint of the cited statement.
     DistinctVariable(String),
     /// The cited statement is the theorem being proved, or comes after it in the database.

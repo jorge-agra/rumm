@@ -1,5 +1,5 @@
 use metamath_rs::as_str;
-use crate::lang::{instance_of, DisplayPair, Instance, Term, VarMap};
+use crate::lang::{instance_of, instantiate, unify, Conversions, DisplayPair, Instance, Subst, Term, Var, VarMap};
 use crate::lang::FormulaExpression;
 use crate::lang::TacticsExpression;
 use crate::context::Context;
@@ -25,26 +25,34 @@ impl dyn FilterFind {
         for (label, hyp) in context.clone().hypotheses().iter() {
             let hyp = context.instantiate(hyp);
             context.message(format_args!("Trying {}", context.show(&hyp)));
-            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
+            match self.check_match(context, &target, &hyp, tactics2, |_map| {
                 Ok((ProofStep::hyp(*label, hyp.clone()), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched hypothesis {}", context.show(&hyp)));
-                return Ok(step);
+                Ok(step) => {
+                    context.exit(format_args!("Matched hypothesis {}", context.show(&hyp)));
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         for (hyp, step) in context.clone().subgoals().iter() {
             let hyp = context.instantiate(hyp);
             context.message(format_args!("Trying {}", context.show(&hyp)));
-            if let Ok(step) = self.check_match(context, &target, &hyp, tactics2, |_map| {
+            match self.check_match(context, &target, &hyp, tactics2, |_map| {
                 Ok((step.clone(), context.subst().clone()))
             }) {
-                context.exit(format_args!("Matched subgoal {}", context.show(&hyp)));
-                return Ok(step);
+                Ok(step) => {
+                    context.exit(format_args!("Matched subgoal {}", context.show(&hyp)));
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         for (label, _, _) in context.clone().statements(|is_axiom, label| self.filter(is_axiom, label)) {
             let Some((statement, hyps)) = context.statement_terms(label) else { continue };
-            if let Ok(step) = self.check_match(context, &target, &statement, &tactics2, |map| {
+            match self.check_match(context, &target, &statement, &tactics2, |map| {
                 context.message(format_args!("Found match with {}", DisplayPair(&label, &context.db)));
                 let checked: Instance = instance_of(map).into_iter().map(|(l, t)| (l, t.substitute(context.variables()))).collect();
                 context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
@@ -75,8 +83,12 @@ impl dyn FilterFind {
                 context.db.check_distinct_terms(context.dv_theorem(), label, &checked, &mut BTreeSet::new())?;
                 Ok((ProofStep::apply(label, substeps.into_boxed_slice(), subgoal, Box::new(instance)), known))
             }) {
-                context.exit("Find Successful!");
-                return Ok(step);
+                Ok(step) => {
+                    context.exit("Find Successful!");
+                    return Ok(step);
+                }
+                Err(TacticsError::Rejected) => return Err(TacticsError::Rejected),
+                Err(_) => {}
             }
         }
         context.exit("Find: No match found");
@@ -85,23 +97,49 @@ impl dyn FilterFind {
 
     /// Matches the target with the statement, as `Formula::unify` either way: the variables of
     /// the statement bound to the parts of the target, else those of the target bound to the
-    /// parts of the statement, as long as the target then is the statement.
-    fn unify_either_way(target: &Term, statement: &Term) -> std::result::Result<VarMap, TacticsError> {
+    /// parts of the statement, as long as the target then is the statement. When neither is
+    /// enough (the target has metavariables where the statement has structure, and structure
+    /// where the statement has variables), both are bound at once.
+    fn unify_either_way(target: &Term, statement: &Term, conversions: &Conversions) -> std::result::Result<VarMap, TacticsError> {
         let mut map = VarMap::new();
         if target.match_model(statement, &mut map) {
             return Ok(map);
         }
         let mut map = VarMap::new();
         if statement.match_model(target, &mut map) && target.substitute(&map).same(statement) {
-            Ok(map)
-        } else {
-            Err(TacticsError::UnificationFailed)
+            return Ok(map);
         }
+        Self::unify_both_ways(target, statement, conversions)
+    }
+
+    /// Unifies the target with the statement, the variables of the statement and the work
+    /// variables of the target bound together; each binding is given fully resolved.
+    fn unify_both_ways(target: &Term, statement: &Term, conversions: &Conversions) -> std::result::Result<VarMap, TacticsError> {
+        let subst = unify(target, statement, &Subst::default(), conversions).map_err(|_| TacticsError::UnificationFailed)?;
+        let mut map = VarMap::new();
+        let mut labels = vec![];
+        statement.variables(&mut labels);
+        for label in labels {
+            let value = instantiate(&Term::Model(label), &subst);
+            if !value.same(&Term::Model(label)) {
+                map.insert(Var::Label(label), value);
+            }
+        }
+        let mut works = vec![];
+        target.work_variables(&mut works);
+        for (id, typecode) in works {
+            let work = Term::Work { id, typecode };
+            let value = instantiate(&work, &subst);
+            if value != work {
+                map.insert(Var::Work(id), value);
+            }
+        }
+        Ok(map)
     }
 
     fn check_match<F>(&self, context: &Context, target: &Term, statement: &Term, tactics2: &TacticsExpression, make_proof_step: F) -> TacticsResult<Proved>
         where F: Fn(&VarMap) -> TacticsResult<Proved> {
-        let map = Self::unify_either_way(target, statement)?;
+        let map = Self::unify_either_way(target, statement, context.conversions())?;
         let (step1, subst1) = make_proof_step(&map)?;
         let mut context2 = context.with_variables(&map).with_subst(subst1);
         context2.add_subgoal(step1.result().clone(), step1);

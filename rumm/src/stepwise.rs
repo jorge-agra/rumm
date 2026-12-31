@@ -176,6 +176,10 @@ impl Engine {
 
         let db = self.db.with_letters(letters.clone());
         let script = self.load_script_on(&db, &request.library, warnings)?;
+        for (&letter, &index) in &script.highest {
+            let slot = highest.entry(letter).or_insert(0);
+            *slot = (*slot).max(index);
+        }
         let tactics = self.parse_tactic_on(&db, &request.tactic)?;
 
         let (theorem, steps) = read_state(&db, &request.state)?;
@@ -212,7 +216,9 @@ impl Engine {
         );
         context.set_stepwise();
         context.set_options(&request.options);
-        let (tree, mut subst) = tactics.execute(&mut context).map_err(|e| Failure::from_tactics_error(&e))?;
+        let (tree, mut subst) = tactics
+            .execute(&mut context)
+            .map_err(|e| Failure::of_run(&e, &db, Naming::new(highest.clone(), letters.clone())))?;
         if request.options.fill_setvars {
             let others: Vec<Term> = steps.iter().map(|s| instantiate(&s.term, &subst)).collect();
             subst = tree.instantiate(&subst).fill_setvars(&db, &others, &subst).map_err(|e| Failure::from_tactics_error(&e))?;

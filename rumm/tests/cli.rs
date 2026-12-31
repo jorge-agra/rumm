@@ -46,9 +46,12 @@ fn find_unifies_in_both_directions() {
     assert!(output.status.success(), "{}{}", out, stderr(&output));
     // 1. finddf: the goal is an instance of the definition `df-tru` (65b1343's case),
     // 2. finddf: the pattern has a metavariable, bound to a part of `df-tru` (the case before 65b1343),
-    // 3. the same with `find`.
-    assert_eq!(outcomes(&out), vec!["Success", "Success", "Success"], "{}", out);
+    // 3. the same with `find`,
+    // 4. finddf: the pattern has structure where the definition `df-imi` has variables, and a
+    //    metavariable where it has structure: both sides are bound at once (tirix/rumm#20).
+    assert_eq!(outcomes(&out), vec!["Success", "Success", "Success", "Success"], "{}", out);
     assert!(out.contains("Found match with df-tru"));
+    assert!(out.contains("Found match with df-imi"));
     // The first proof really is the definition instantiated with ph := ( ph -> ps ).
     assert!(out.contains("|- ( T. <-> ( ( ph -> ps ) -> ( ph -> ps ) ) )"));
 }
@@ -186,10 +189,10 @@ fn quiet_leaves_out_the_trace_only() {
     let quiet = stdout(&output);
     assert!(output.status.success(), "{}{}", quiet, stderr(&output));
     assert_eq!(outcomes(&quiet), outcomes(&full), "{}", quiet);
-    assert_eq!(quiet.matches("Proof for \"").count(), 3, "each proof keeps its header: {}", quiet);
+    assert_eq!(quiet.matches("Proof for \"").count(), 4, "each proof keeps its header: {}", quiet);
     assert!(!quiet.contains("Proving "), "no trace: {}", quiet);
     // The outcome and proof of each are printed as in the full output.
-    for i in 1..=3 {
+    for i in 1..=4 {
         let (_header, rest) = section(&quiet, i).split_once('\n').unwrap();
         assert!(rest.starts_with("Success\n") && full.contains(rest), "proof {} differs: {}", i, quiet);
     }
@@ -375,7 +378,7 @@ fn databases_declare_no_metavariables() {
     assert!(seen >= 5);
     // A stock tactic, using `&W1`, runs on such a database (and `finddf` on its definition).
     let output = rumm(&fixtures(), &["find.rmm"]);
-    assert_eq!(outcomes(&stdout(&output)), vec!["Success", "Success", "Success"], "{}", stdout(&output));
+    assert_eq!(outcomes(&stdout(&output)), vec!["Success", "Success", "Success", "Success"], "{}", stdout(&output));
 }
 
 #[test]
@@ -510,4 +513,116 @@ fn id_from_the_first_two_axioms() {
     ] {
         assert!(out.lines().any(|l| l == line), "{} missing in {}", line, out);
     }
+}
+
+/// 0802: a batch run reports an `apply` which doesn't fit its goal as a stepwise request does.
+#[test]
+fn a_mismatch_is_described_in_a_batch_run() {
+    let dir = std::env::temp_dir().join(format!("rumm-mismatch-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "load \"{}\"\nproof ~sylex {{ apply ~syl {{ apply ~id }} {{ apply ~syl {{ apply ~id }} {{ apply ~ax-1 }} }} }}\n",
+        fixtures().join("step.mm").display()
+    );
+    fs::write(dir.join("script.rmm"), script).unwrap();
+    let out = stdout(&rumm(&dir, &["--quiet", "script.rmm"]));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.contains(
+            "Failure: UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does not match the goal ( ph -> ch ); \
+             first difference: ( &W2 -> ph ) against ch; path: syl hypothesis 2 > syl hypothesis 2 > ax-1"
+        ),
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn includes_expand_in_order_share_the_database_and_skip_child_commands() {
+    let dir = std::env::temp_dir().join(format!("rumm-includes-cli-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    let child = dir.join("sub/child.rmm");
+    fs::write(&child, r#"include "../root.rmm"
+load "never-open-this.mm"
+proof ~absent {
+    apply ~also-absent
+    { use nonexistent }
+}
+proof ~dfinst { apply ~df-tru }
+tactics bad () { apply ~missing }
+tactics selected () tags [child] { use base }
+tactics contender () tags [child] ?
+tactics later () tags [old] ?
+"#).unwrap();
+    fs::write(dir.join("absolute.rmm"), "tactics absolute () { apply ~df-tru }\n").unwrap();
+    fs::write(&root, format!(r#"load "{}"
+tactics base () {{ apply ~df-tru }}
+tactics selected () tags [old] ?
+include "sub/child.rmm"
+tactics later () tags [later] {{ use base }}
+include "sub/../sub/child.rmm"
+include "{}"
+proof ~dftru {{ use selected }}
+proof ~dftru {{ usetag child }}
+proof ~dftru {{ usetag later }}
+proof ~dftru {{ use absolute }}
+"#, fixtures().join("mini.mm").display(), dir.join("absolute.rmm").display())).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    let out = stdout(&output);
+    let err = stderr(&output);
+    assert!(output.status.success(), "{}{}", out, err);
+    assert_eq!(outcomes(&out), vec!["Success"; 4], "{}", out);
+    assert!(!out.contains("Proof for \"dfinst\""), "{}", out);
+    assert!(out.contains("Trying selected"), "{}", out);
+    assert!(!out.contains("Trying contender"), "{}", out);
+    for directive in ["load", "proof"] {
+        let warnings: Vec<_> = err.lines().filter(|l| l.contains(directive) && l.contains("ignored")).collect();
+        assert_eq!(warnings.len(), if directive == "proof" { 2 } else { 1 }, "{}", err);
+        assert!(warnings.iter().all(|l| l.contains("child.rmm")), "{}", err);
+    }
+    assert!(err.contains("child.rmm: tactics bad skipped: the database has no ~missing"), "{}", err);
+    for path in [&root, &child] {
+        assert_eq!(err.lines().filter(|l| l.ends_with(&format!("{} already included", fs::canonicalize(path).unwrap().display()))).count(), 1, "{}", err);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn include_errors_name_the_directive_and_nested_source_before_proofs_run() {
+    let dir = std::env::temp_dir().join(format!("rumm-include-errors-{}", std::process::id()));
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let root = dir.join("root.rmm");
+    fs::write(&root, "include \"missing.rmm\"\n").unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(stderr(&output).contains("put load before include"));
+    let prefix = format!("load \"{}\"\nproof ~dftru {{ apply ~df-tru }}\n", fixtures().join("mini.mm").display());
+    fs::write(&root, format!("{prefix}include \"missing.rmm\"\n")).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(err.contains("missing.rmm") && err.contains(root.to_str().unwrap()) && err.contains(":3"), "{}", err);
+    assert!(outcomes(&stdout(&output)).is_empty());
+    fs::write(&root, format!("{prefix}include \"sub/child.rmm\"\n")).unwrap();
+    fs::write(dir.join("sub/child.rmm"), "include \"bad.rmm\"\n").unwrap();
+    fs::write(dir.join("sub/bad.rmm"), "\ntactics broken () { unknown }\n").unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    let err = stderr(&output);
+    assert!(!output.status.success());
+    assert!(err.contains("bad.rmm:2") || (err.contains("bad.rmm") && err.contains("2 |")), "{}", err);
+    assert!(outcomes(&stdout(&output)).is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_fresh_names_follow_the_included_maximum() {
+    let dir = std::env::temp_dir().join(format!("rumm-include-fresh-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("child.rmm"), "tactics reserve () { match goal $ &W3 $ ? }\ntactics advance () { apply ~syl { apply ~id } { apply ~syl { apply ~id } { apply ~ax-1 } } }\n").unwrap();
+    let root = dir.join("root.rmm");
+    fs::write(&root, format!("load \"{}\"\ninclude \"child.rmm\"\ntactics low () {{ match goal $ &W1 $ ? }}\nproof ~sylex {{ use advance }}\n", fixtures().join("step.mm").display())).unwrap();
+    let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("&W4"), "{}", stdout(&output));
+    fs::remove_dir_all(dir).unwrap();
 }

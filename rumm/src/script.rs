@@ -146,7 +146,7 @@ impl Script {
         let fail = |error: TacticsError| Failure::from_tactics_error(&error);
         let (step, _context) =
             prove_theorem(theorem, tactics, self.db.clone(), self.tactics_definitions.clone(), max_depth, &self.options(), trace)
-                .map_err(fail)?;
+                .map_err(|e| Failure::of_run(&e, &self.db, Naming::new(self.highest.clone(), self.db.letters())))?;
         // A proof with an open goal (a `decide`) is not complete either.
         let open = step.open_goals();
         if !open.is_empty() {
@@ -221,6 +221,20 @@ impl Failure {
             }
         }
         Failure { kind, message }
+    }
+
+    /// The failure of a run over `db`: as `from_tactics_error`, but an `apply` which didn't fit
+    /// its goal is described, its fresh work variables named by `naming`.
+    pub(crate) fn of_run(error: &TacticsError, db: &Db, mut naming: Naming) -> Self {
+        match error {
+            TacticsError::ApplyMismatch(mismatch) => {
+                let mut failure = Self::from_tactics_error(&TacticsError::UnificationFailed);
+                failure.message.push_str(": ");
+                failure.message.push_str(&mismatch.describe(db, &mut naming));
+                failure
+            }
+            other => Self::from_tactics_error(other),
+        }
     }
 
     pub fn from_panic(panic: Box<dyn Any + Send>) -> Self {

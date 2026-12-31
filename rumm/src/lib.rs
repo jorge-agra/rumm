@@ -142,8 +142,10 @@ impl Engine {
         };
         let mut parser = Parser::with_db(name, &text, db.clone(), true)
             .map_err(|e| Failure::new("library-parse", e.describe()))?;
-        let script = Script::parse(&mut parser).map_err(|e| Failure::new("library-parse", e.describe()))?;
+        parser.file_library = matches!(library, Library::Path(_));
+        let result = Script::parse(&mut parser);
         warnings.extend(parser.warnings.iter().cloned());
+        let script = result.map_err(|e| Failure::new("library-parse", e.describe()))?;
         Ok(script)
     }
 

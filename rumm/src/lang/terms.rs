@@ -223,6 +223,15 @@ pub fn work_name(id: u32) -> Option<(char, usize)> {
     Some(((b'A' + letter - 1) as char, index))
 }
 
+/// How a work variable is shown in a trace or a message, where fresh ones have no name yet:
+/// `&W7`, or `&?<n>` for the ones the run created.
+pub fn shown_work_name(id: u32) -> String {
+    match work_name(id) {
+        Some((letter, index)) => format!("&{}{}", letter, index),
+        None => format!("&?{}", id.saturating_sub(FRESH_BASE) + 1),
+    }
+}
+
 /// The letter and index of a work variable's name, `&W7` → `('W', 7)`.
 pub fn parse_work_name(name: &str) -> Option<(char, usize)> {
     let rest = name.strip_prefix('&')?;

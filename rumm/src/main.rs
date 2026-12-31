@@ -75,6 +75,9 @@ fn run() -> Result<bool> {
     let max_depth = max_depth(matches.value_of("MAX_DEPTH"));
     let data = fs::read_to_string(path).map_err(|e| Error::FileError(path.to_string(), e))?;
     let mut script = Script::from_str(path.to_string(), &data)?;
+    for warning in &script.warnings {
+        eprintln!("warning: {}", warning);
+    }
     script.max_depth = max_depth;
     script.cite_later = matches.is_present("CITE_LATER");
     script.quiet = matches.is_present("QUIET");

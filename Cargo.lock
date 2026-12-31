@@ -518,7 +518,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metamath-rs"
 version = "0.3.9"
-source = "git+https://github.com/jorge-agra/metamath-knife?rev=5af588e94fa428f41f65c709e1f55cfaa579454b#5af588e94fa428f41f65c709e1f55cfaa579454b"
+source = "git+https://github.com/metamath/metamath-knife?rev=3d7d754f8cf46e1a503bcc1e8ef7e5012788d264#3d7d754f8cf46e1a503bcc1e8ef7e5012788d264"
 dependencies = [
  "annotate-snippets 0.11.5",
  "filetime",

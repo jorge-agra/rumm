@@ -97,6 +97,19 @@ impl Subst {
         found
     }
 
+    /// What this value binds of the work variables `base`, which it extends, already knew: their
+    /// ids, in order, each with its value fully resolved. The variables made since are left out.
+    pub fn outcome_since(&self, base: &Subst) -> Vec<(u32, Term)> {
+        let mut outcome: Vec<(u32, Term)> = self
+            .work_bindings_since(base)
+            .into_iter()
+            .filter(|(id, _)| *id < base.next)
+            .map(|(id, term)| (id, instantiate(&term, self)))
+            .collect();
+        outcome.sort_by_key(|(id, _)| *id);
+        outcome
+    }
+
     pub fn fresh(&self, typecode: TypeCode) -> (Term, Self) {
         let next = self.next.checked_add(1).expect("work id exhausted");
         (
@@ -255,6 +268,28 @@ pub fn unify(
         }
     }
     Ok(subst.bind(binding, term))
+}
+
+/// Where two terms which don't unify differ first, left to right: the smallest subterms at the
+/// same place which don't unify under what unifying the parts before them bound. `None` when the
+/// terms unify.
+pub fn first_difference(a: &Term, b: &Term, subst: &Subst, conversions: &Conversions) -> Option<(Term, Term)> {
+    if unify(a, b, subst, conversions).is_ok() {
+        return None;
+    }
+    let (a, b) = (instantiate(a, subst), instantiate(b, subst));
+    if let (Term::Node(x, xs), Term::Node(y, ys)) = (&a, &b) {
+        if x == y && xs.len() == ys.len() {
+            let mut known = subst.clone();
+            for (x, y) in xs.iter().zip(ys) {
+                match unify(x, y, &known, conversions) {
+                    Ok(next) => known = next,
+                    Err(_) => return first_difference(x, y, &known, conversions),
+                }
+            }
+        }
+    }
+    Some((a, b))
 }
 
 /// The knife parser builds these terms directly, without declaring work symbols.

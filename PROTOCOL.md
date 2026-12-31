@@ -38,6 +38,23 @@ of times the process has loaded the database, which stays at 1 however many requ
 
 - The library contains `tactics` definitions, and may contain `proof` lines. Its `load` line is
   ignored, with a warning, since the server always uses its own database.
+- A `tactics` definition that cites a label the database does not have is skipped, with a warning
+  such as `tactics closure_sin skipped: the database has no ~sincld`. The rest of the library is
+  used. An unknown label in `tactic` itself is a `tactic-parse` error.
+- A path `library` supports `include "child.rmm"`, nested relative paths resolved from each
+  containing file, and absolute paths. Included tactics share the process database and may
+  call root tactics without a load. Every request rereads the root and children, so changes
+  are visible on the same connection. Canonical duplicates and cycles warn `already included`.
+- Child loads and entire child proofs (including multiline bodies and unknown labels) are
+  ignored with a warning for each directive naming its child file. No child database is opened
+  or proof label resolved. Only root proofs supply an omitted `tactic`; a child-only proof
+  yields `no-proof`. Missing-label tactics are skipped with child diagnostics in `warnings`.
+- `library_text` rejects every include before any filesystem lookup, even for an absolute
+  operand, with `library-parse` and `include requires a file library; use library instead of
+  library_text`. Joined text, including personal RUMM_LIBRARY sources, must be self-contained.
+- An include failure in a readable root is `library-parse`, with the attempted path, including
+  file and one-based directive line. A malformed nested tactic names its child and error line.
+  The response has `ok: false`; the next request can still succeed.
 - `tactic` is the tactics expression to run on the theorem. If it is missing, the library's
   `proof ~theorem` line is used.
 - `max_depth` overrides the nesting limit of tactics (100 by default, or the value of
@@ -83,9 +100,18 @@ A failed request has `"ok": false` and `"proof": null`, and the server keeps run
 | `unknown-theorem`, `no-proof` | the label is not in the database, or there is no `tactic` and no `proof` line for it in the library |
 | `export` | the finished proof can't be written out (a citation lacks the substitution for one of its variables) |
 | `panic` | rumm panicked while handling the request. This is a bug; the server catches it and keeps running |
-| a tactics error, in kebab-case | the tactics failed: `no-match-found`, `depth-limit-exceeded`, `distinct-variable`, `cited-after-goal`, `unresolved-metavariables`, `open-goals`, ... `message` is the error as rumm prints it |
+| a tactics error, in kebab-case | the tactics failed: `no-match-found`, `unknown-tactics`, `unknown-tag` (no tactics has the tag of a `usetag`), `depth-limit-exceeded`, `distinct-variable`, `cited-after-goal`, `unresolved-metavariables`, `open-goals`, ... `message` is the error as rumm prints it. For `unification-failed` from an `apply`, it gives the theorem, its conclusion, the goal, the first difference and the path of nested `apply` (see `rumm.md`) |
 
 ## The stepwise request: apply
+
+For `apply`, `library` and `library_text` follow the same include rules as `prove` above:
+path libraries expand nested files using the process database, and text rejects every include
+before filesystem lookup with `library-parse` and guidance to use `library`. Joined text must
+be self-contained. Child loads and proofs (even unknown labels) are ignored with file-specific
+warnings; missing-label tactics are skipped. Canonical duplicates warn `already included`.
+Include I/O and nested syntax failures return `ok: false` / `library-parse` with source paths
+and one-based lines, without preventing the next valid request. Fresh work-variable names
+start above all indices in the entire included library, state and tactic.
 
 `apply` takes a proof state, one of its open goals and a tactics, and returns the new state. The
 caller owns the state and sends all of it with each request. We chose JSON for the state rather

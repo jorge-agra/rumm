@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 use crate::lang::Display;
-use crate::lang::{named_work_id, parse_term, parse_work_name, Conversions, Instance, Letters, Term};
+use crate::lang::{named_work_id, parse_term, parse_work_name, shown_work_name, Conversions, Instance, Letters, Term};
 
 /// The work variable a name stands for (`&W7`): its fixed id, and the typecode of its letter.
 pub fn work_of_name(letters: &Letters, name: &str) -> Option<(u32, TypeCode)> {
@@ -492,6 +492,20 @@ impl Db {
         instance: &Instance,
         needed: &mut BTreeSet<(String, String)>,
     ) -> TacticsResult<()> {
+        self.check_inferred_terms(theorem, cited, instance, &[], needed)
+    }
+
+    /// As `check_distinct_terms`, for a citation where the terms of the variables `inferred`
+    /// were not given but bound later in the proof: a violation on one of them
+    /// says so, and how to give another.
+    pub fn check_inferred_terms(
+        &self,
+        theorem: Option<Label>,
+        cited: Label,
+        instance: &Instance,
+        inferred: &[Label],
+        needed: &mut BTreeSet<(String, String)>,
+    ) -> TacticsResult<()> {
         let database = self.intern.borrow();
         let cited_frame = match database.get_frame(cited) {
             Some(frame) if !frame.mandatory_dv.is_empty() => frame,
@@ -512,6 +526,19 @@ impl Db {
             .unwrap_or_default();
         let name = |label: Label| Self::variable_name(&database, label).unwrap_or_default();
         let cited_name = as_str(database.name_result().atom_name(cited)).to_string();
+        let origin = |pair: [Label; 2]| -> String {
+            pair.iter()
+                .filter(|l| inferred.contains(l))
+                .map(|l| {
+                    let value = self.term_text(&instance[l], &mut |id, _| shown_work_name(id));
+                    let float = as_str(database.name_result().atom_name(*l));
+                    format!(
+                        "; {} was inferred as {}, not given: to use another value, cite {} using `with ~{} $ ... $`",
+                        name(*l), value, cited_name, float
+                    )
+                })
+                .collect()
+        };
         for &(i, j) in cited_frame.mandatory_dv.iter() {
             let (Some(li), Some(lj)) = (cited_vars.get(&i), cited_vars.get(&j)) else { continue };
             let (Some(ti), Some(tj)) = (instance.get(li), instance.get(lj)) else { continue };
@@ -520,8 +547,8 @@ impl Db {
             tj.work_variables(&mut works_j);
             if let Some((shared, _)) = works_i.iter().find(|(a, _)| works_j.iter().any(|(b, _)| a == b)) {
                 return Err(TacticsError::DistinctVariable(format!(
-                    "{} requires {} and {} to be disjoint, but both contain the same work variable ({})",
-                    cited_name, name(*li), name(*lj), shared
+                    "{} requires {} and {} to be disjoint, but both contain the same work variable ({}){}",
+                    cited_name, name(*li), name(*lj), shown_work_name(*shared), origin([*li, *lj])
                 )));
             }
             let (mut vars_i, mut vars_j) = (vec![], vec![]);
@@ -533,8 +560,8 @@ impl Db {
                     // By name: a variable may be held by two of its `$f` (`vx.wal` and `vx`).
                     if a == b || na == nb {
                         return Err(TacticsError::DistinctVariable(format!(
-                            "{} requires {} and {} to be disjoint, but both contain {}",
-                            cited_name, name(*li), name(*lj), na
+                            "{} requires {} and {} to be disjoint, but both contain {}{}",
+                            cited_name, name(*li), name(*lj), na, origin([*li, *lj])
                         )));
                     }
                     if na.starts_with('&') || nb.starts_with('&') {
@@ -547,8 +574,8 @@ impl Db {
                         };
                         if !declared {
                             return Err(TacticsError::DistinctVariable(format!(
-                                "{} requires {} and {} to be disjoint, but the theorem doesn't declare $d {} {}",
-                                cited_name, name(*li), name(*lj), na, nb
+                                "{} requires {} and {} to be disjoint, but the theorem doesn't declare $d {} {}{}",
+                                cited_name, name(*li), name(*lj), na, nb, origin([*li, *lj])
                             )));
                         }
                     }

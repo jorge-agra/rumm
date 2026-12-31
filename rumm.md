@@ -12,6 +12,12 @@ Tactic scripts are sub-routine-like proof elements which can be called with vari
 ```
 tactics <tactics name> (<parameter ID> ... <parameter ID>) <tactics>
 ```
+A tactics script without parameters may carry *tags*, which [`usetag`](#the-usetag-built-in-tactics) finds it by. The list may not be empty:
+```
+tactics <tactics name> () tags [<tag>, ..., <tag>] <tactics>
+```
+A tactics script that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. Any other error in the file, or an unknown label in a root `proof`, still stops Rumm from loading it.
+
 Tactics scripts allow modularity. Common proof schemes can be described in script tactics, and reused in several proofs, or as sub-tactics.
 
 Proofs simply tell the Rumm program to apply the given tactics to generate a proof for a given theorem statement. They are the starting point for proof elaboration.
@@ -23,6 +29,51 @@ In addition, the `load` keyword tells the program to load the specified MM datab
 load <filename>
 ```
 
+## Including tactics files
+
+`include "<path>"` expands another `.rmm` file's tactics at that point in source order.
+For example, from the repository root, create these three files and run `rumm example.rmm`:
+
+```rmm
+// example.rmm
+load "rumm/tests/fixtures/mini.mm"
+tactics base () { apply ~df-tru }
+include "lib/middle.rmm"
+proof ~dftru { use shared }
+
+// lib/middle.rmm
+include "nested/tactics.rmm"
+
+// lib/nested/tactics.rmm
+tactics shared () { use base }
+```
+
+Each include operand is relative to the file containing it; absolute operands also work.
+Root `load` paths keep their existing process-relative meaning. In batch, put a successful
+`load` before the first include (`put load before include` otherwise). A path library in
+`rumm serve` already has the process database and needs no load.
+
+Canonical paths are visited once per root parse, starting with the root. Cycles and duplicate
+includes are skipped with an `already included` warning naming the path. Child definitions
+replace earlier root definitions; later root definitions replace child definitions. Replacement
+keeps the original dictionary position and uses the replacement's tags for `usetag`.
+
+Every child `load` is ignored with a warning; it never opens or changes the database. Every
+child `proof` is ignored with a warning, including multiline proofs and proofs of unknown
+labels: no proof label is resolved. Only root proofs run in batch or supply a missing tactic
+for `prove`. A child tactic citing a missing label is skipped with a warning such as
+`child.rmm: tactics bad skipped: the database has no ~missing`. Other child syntax errors
+fail the root parse before batch proofs run. Include errors name the attempted path, including
+file and one-based directive line; nested syntax errors name the child and its error line.
+Batch warnings go to stderr; both serve methods return them in `warnings`.
+
+For both `prove` and `apply`, use the `library` path field for includes. `library_text` rejects
+all includes, relative or absolute, before any filesystem lookup, with
+`include requires a file library; use library instead of library_text`. Joined text libraries
+(including personal RUMM_LIBRARY files joined by consumers) must be self-contained.
+`import` stays reserved and rejected. Work-variable numbering accounts for the complete
+included library, alongside the request state and tactic in `apply`.
+
 ## Metavariables
 
 A metavariable stands for a formula that is not known yet. It is written `&`, an uppercase letter and a number: `&W1`, `&C12`, `&S3`.
@@ -33,7 +84,7 @@ The letter gives the type. Rumm takes the typecodes that have a `$f`, in the ord
 
 There is no fixed supply of metavariables. When a tactics needs a new one, for example for a variable that `apply` cannot determine, Rumm creates it. New metavariables get their numbers only when the result is printed, starting after the highest number the script already uses for that letter.
 
-A finished proof cannot contain metavariables. If any are left, in a step or in a substitution, the proof fails with `UnresolvedMetavariables` naming them (`Failure: UnresolvedMetavariables("&C2")`) and nothing is exported. Metavariables bound by `match` or `find` are replaced by their values before this check. A `$d` condition involving a metavariable is checked once the metavariable is bound.
+A finished proof cannot contain metavariables. If any are left, in a step or in a substitution, the proof fails with `UnresolvedMetavariables` naming them (`Failure: UnresolvedMetavariables("&C2")`) and nothing is exported. Metavariables bound by `match` or `find` are replaced by their values before this check. A `$d` condition involving a metavariable is checked once the metavariable is bound. If the value Rumm inferred for a variable of the cited theorem violates it, the message names the variable and that value, and suggests giving another one using `with`.
 
 ## Tactics
 
@@ -91,6 +142,17 @@ Since `~syl`'s final statement, `( ph -> ch )`, does not include the `ps` wff va
 { apply ~syl ! ! with ~wps $ A e. V $ }
 ```
 
+Without the `with`, `ps` is a metavariable, and the first hypothesis that can be proved binds it. Hypotheses are proved left to right, so a tactics may bind it to a value that makes a later hypothesis unprovable. `apply` then goes back: it runs the earlier tactics again, refusing the bindings that led to the failure, so that a `try` there moves on to its next alternative. For example, in
+```
+{ apply ~syl { try { apply ~id } { apply ~simpr } } ! }
+```
+if `~id` proves the first hypothesis but leaves the second with no match, `~simpr` is tried next. Three limits apply:
+- Only a hypothesis whose proof bound a metavariable that the failure depends on is tried again.
+- A `find` that is run again does not look for another candidate.
+- A run goes back at most 100 times. After that, the first proof found for a hypothesis is final.
+
+If nothing works, the error is that of the first failure.
+
 ---
 
 ### **The `subgoal` built-in tactics**
@@ -112,7 +174,7 @@ This tactics allows to try a sequence of different tactics.
 ```
 { try <tactics> ... <tactics> }
 ```
-Each tactics is applied to prove the current goal, and the `try` tactics return the proof provided by first successful sub-tactics. This tactics fails if *all* sub-tactics fail. In the current implementation tactics are tried in the order they are provided.
+Each tactics is applied to prove the current goal, and the `try` tactics return the proof provided by first successful sub-tactics. This tactics fails if *all* sub-tactics fail. In the current implementation tactics are tried in the order they are provided. When the proof found binds metavariables in a way that a later hypothesis of an enclosing `apply` can't use, that `apply` may come back for the next alternative (see [`apply`](#the-apply-built-in-tactics)).
 
 ---
 
@@ -242,6 +304,27 @@ The metavariable  `&W3` holds the formula `( ps -> th )`, derived from the `matc
 
 ---
 
+### **The `usetag` built-in tactics**
+
+This tactics tries every tactics script that has a given tag.
+```
+{ usetag <tag> }
+```
+The scripts are tried in the order they are defined, each as a `use` without parameters, and the first one that proves the goal wins. A script that fails leaves nothing behind. If all of them fail, `usetag` fails with `NoMatchFound`, and if no script has the tag, with `UnknownTag`; inside `try`, both move on to the next alternative.
+
+A tagged script may use its own tag for its subgoals:
+```
+tactics closure_known () tags [closure] !
+tactics closure_add () tags [closure] { apply ~addcld { usetag closure } { usetag closure } }
+```
+Each `usetag` counts toward the [depth limit](#depth-limit). In addition, a `usetag` that comes back to a goal it is already trying to prove, with nothing new to cite, fails at once. Goals that differ only in the names of their metavariables count as the same.
+
+---
+
+## The closure library
+
+`closure-setmm.rmm` is a library for set.mm. Its `{ usetag closure }` proves goals such as `( ph -> ( ( A ^ 2 ) + -u 1 ) e. CC )` or `` ( ph -> ( abs ` A ) e. RR ) `` from what is known of the variables: hypotheses, earlier steps, or parts of the antecedent. It covers sums, differences, products, quotients, negation, powers, `sin`, `cos`, `abs`, the usual constants, and going from `RR`, `NN0` or `NN` to `CC`. The divisor's `=/= 0` must be a hypothesis or an earlier step. To extend it, define more scripts with `tags [closure]`.
+
 ## Stepwise requests
 
 Besides a normal run (`rumm file.rmm`), Rumm can apply a single tactics to one open goal of a *proof state* supplied by the caller. This is the `apply` request of `rumm serve`, described in `PROTOCOL.md`. The caller sends the whole state and gets the whole new state back; Rumm keeps nothing between requests.
@@ -272,7 +355,15 @@ These last two options correspond to MMX's `fillSetvars` and `adoptDv`. In `rumm
 
 ## Failures
 
-When a proof cannot be built or exported, Rumm reports `Failure` for that proof and moves on to the next one. Typical causes are an open goal (`OpenGoals`), an unbound metavariable (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation missing the substitution for one of its variables (`While building proof using ax-mp: No substitution for wph`). Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
+When a proof cannot be built or exported, Rumm reports `Failure` for that proof and moves on to the next one. Typical causes are an open goal (`OpenGoals`), an unbound metavariable (`UnresolvedMetavariables("&W1")`), a `$d` violation (`DistinctVariable`), or a citation missing the substitution for one of its variables (`While building proof using ax-mp: No substitution for wph`).
+
+When the theorem cited by an `apply` does not fit its goal, the message shows both, the first place where they differ, and where that `apply` is, from the outermost one:
+```
+Failure: UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does not match the goal ( ps -> ch ); first difference: ( &W2 -> ps ) against ch; path: syl hypothesis 2 > ax-1
+```
+Metavariables in the theorem's conclusion are the variables that nothing determined yet. The first difference takes into account what matching the parts before it determined (here, `&W1` is `ps`). An `apply` inside a `try`, `match` or `find` that fails as a whole is not described: the failure is then the one of the `try` (`NoMatchFound`).
+
+Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
 
 ## Theorems
 

@@ -1,0 +1,103 @@
+// Type-closure tactics for set.mm: `{ usetag closure }` proves that a term is a complex or a real
+// number.
+//
+// This file started as a copy of MMX's closure library, and is independent of it: nothing
+// generates it, and changes to either file are carried over by hand, if at all.
+//
+// Use it as the library of a `rumm serve` request, or copy it into a script after its `load`. A
+// script or library can add coverage by defining more `tags [closure]` tactics: the operands below
+// are proved by `usetag closure` too, so an added tactics is reached inside the terms this file
+// handles, and the other way round.
+//
+// Goal shapes: `( ph -> T e. CC )` and `( ph -> T e. RR )` (deduction form), and `T e. CC` from a
+// known `T e. RR`, `T e. NN0` or `T e. NN`. A side condition (`B =/= 0`) must be a hypothesis or an
+// earlier step.
+//
+// The order only decides which proof is found: a hypothesis or an earlier step first, then a part
+// of the antecedent, the RR rules (so that a goal in RR stays in RR), the CC rules, the constants
+// (before the up-casts, so that `4 e. CC` is `4cn` and not `4re` with `recnd`), and the up-casts.
+//
+// Rumm skips a tactics which cites a label the database lacks. Each constant and each projection
+// is therefore a tactics of its own: a missing label costs only that one.
+
+// ── Leaves: a hypothesis or an earlier step ─────────────────────────────────
+
+tactics closure_known () tags [closure] !
+
+// The goal's fact is the antecedent, or one of its conjuncts (`( A e. CC ->
+// A e. CC )`, `( ( A e. CC /\ B e. CC ) /\ ps ) -> A e. CC )`): a closed
+// projection, no premise.
+tactics closure_antecedent_id () tags [closure] { apply ~id }
+tactics closure_antecedent_simpl () tags [closure] { apply ~simpl }
+tactics closure_antecedent_simpr () tags [closure] { apply ~simpr }
+tactics closure_antecedent_simpll () tags [closure] { apply ~simpll }
+tactics closure_antecedent_simplr () tags [closure] { apply ~simplr }
+tactics closure_antecedent_simprl () tags [closure] { apply ~simprl }
+tactics closure_antecedent_simprr () tags [closure] { apply ~simprr }
+
+// ── RR operation closure ────────────────────────────────────────────────────
+
+tactics closure_readd () tags [closure] { apply ~readdcld { usetag closure } { usetag closure } }
+tactics closure_resub () tags [closure] { apply ~resubcld { usetag closure } { usetag closure } }
+tactics closure_remul () tags [closure] { apply ~remulcld { usetag closure } { usetag closure } }
+tactics closure_reneg () tags [closure] { apply ~renegcld { usetag closure } }
+tactics closure_resq () tags [closure] { apply ~resqcld { usetag closure } }
+tactics closure_resin () tags [closure] { apply ~resincld { usetag closure } }
+tactics closure_recos () tags [closure] { apply ~recoscld { usetag closure } }
+tactics closure_abs () tags [closure] { apply ~abscld { usetag closure } }
+tactics closure_rediv () tags [closure] { apply ~redivcld { usetag closure } { usetag closure } ! }
+
+// ── CC operation closure ────────────────────────────────────────────────────
+
+tactics closure_add () tags [closure] { apply ~addcld { usetag closure } { usetag closure } }
+tactics closure_sub () tags [closure] { apply ~subcld { usetag closure } { usetag closure } }
+tactics closure_mul () tags [closure] { apply ~mulcld { usetag closure } { usetag closure } }
+tactics closure_neg () tags [closure] { apply ~negcld { usetag closure } }
+tactics closure_sq () tags [closure] { apply ~sqcld { usetag closure } }
+tactics closure_exp () tags [closure] { apply ~expcld { usetag closure } { usetag closure } }
+tactics closure_sin () tags [closure] { apply ~sincld { usetag closure } }
+tactics closure_cos () tags [closure] { apply ~coscld { usetag closure } }
+tactics closure_div () tags [closure] { apply ~divcld { usetag closure } { usetag closure } ! }
+
+// ── Constants: a closed fact, lifted by a1i under the antecedent ────────────
+
+tactics closure_constant () tags [closure] { try { usetag closure_fact } { apply ~a1i { usetag closure_fact } } }
+
+tactics closure_fact_0re () tags [closure_fact] { apply ~0re }
+tactics closure_fact_1re () tags [closure_fact] { apply ~1re }
+tactics closure_fact_2re () tags [closure_fact] { apply ~2re }
+tactics closure_fact_3re () tags [closure_fact] { apply ~3re }
+tactics closure_fact_4re () tags [closure_fact] { apply ~4re }
+tactics closure_fact_5re () tags [closure_fact] { apply ~5re }
+tactics closure_fact_6re () tags [closure_fact] { apply ~6re }
+tactics closure_fact_7re () tags [closure_fact] { apply ~7re }
+tactics closure_fact_8re () tags [closure_fact] { apply ~8re }
+tactics closure_fact_9re () tags [closure_fact] { apply ~9re }
+tactics closure_fact_10re () tags [closure_fact] { apply ~10re }
+tactics closure_fact_pire () tags [closure_fact] { apply ~pire }
+tactics closure_fact_0cn () tags [closure_fact] { apply ~0cn }
+tactics closure_fact_ax-1cn () tags [closure_fact] { apply ~ax-1cn }
+tactics closure_fact_2cn () tags [closure_fact] { apply ~2cn }
+tactics closure_fact_3cn () tags [closure_fact] { apply ~3cn }
+tactics closure_fact_4cn () tags [closure_fact] { apply ~4cn }
+tactics closure_fact_5cn () tags [closure_fact] { apply ~5cn }
+tactics closure_fact_6cn () tags [closure_fact] { apply ~6cn }
+tactics closure_fact_7cn () tags [closure_fact] { apply ~7cn }
+tactics closure_fact_8cn () tags [closure_fact] { apply ~8cn }
+tactics closure_fact_9cn () tags [closure_fact] { apply ~9cn }
+tactics closure_fact_picn () tags [closure_fact] { apply ~picn }
+tactics closure_fact_ax-icn () tags [closure_fact] { apply ~ax-icn }
+tactics closure_fact_0nn0 () tags [closure_fact] { apply ~0nn0 }
+tactics closure_fact_1nn0 () tags [closure_fact] { apply ~1nn0 }
+tactics closure_fact_2nn0 () tags [closure_fact] { apply ~2nn0 }
+tactics closure_fact_3nn0 () tags [closure_fact] { apply ~3nn0 }
+tactics closure_fact_4nn0 () tags [closure_fact] { apply ~4nn0 }
+
+// ── Up-casts (from RR, NN0 and NN) ──────────────
+
+tactics closure_cc_from_rr_d () tags [closure] { apply ~recnd { usetag closure } }
+tactics closure_cc_from_nn0_d () tags [closure] { apply ~nn0cnd { usetag closure } }
+tactics closure_cc_from_nn_d () tags [closure] { apply ~nncnd { usetag closure } }
+tactics closure_cc_from_rr_i () tags [closure] { apply ~recni ! }
+tactics closure_cc_from_nn0_i () tags [closure] { apply ~nn0cni ! }
+tactics closure_cc_from_nn_i () tags [closure] { apply ~nncni ! }
