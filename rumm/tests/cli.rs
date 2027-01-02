@@ -79,8 +79,9 @@ fn unreadable_script_is_reported_not_a_panic() {
 fn cycling_tactics_fail_within_the_depth_budget() {
     let output = rumm(&fixtures(), &["cycle.rmm"]);
     let out = stdout(&output);
-    // The process ends normally: no stack overflow (an abort has no exit code), no panic.
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // The process ends normally, with the status of a failed proof: no stack overflow (an abort
+    // has no exit code), no panic.
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(!stderr(&output).contains("overflow"), "{}", stderr(&output));
     // The cycling proof fails, because the limit was hit (default: 100) ...
     assert!(out.contains("DepthLimitExceeded(100)"), "limit not reported");
@@ -93,7 +94,7 @@ fn cycling_tactics_fail_within_the_depth_budget() {
 fn depth_budget_is_set_on_the_command_line() {
     let output = rumm(&fixtures(), &["--max-depth", "10", "cycle.rmm"]);
     let out = stdout(&output);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(out.contains("DepthLimitExceeded(10)"));
     assert!(!out.contains("DepthLimitExceeded(100)"));
     // The trace is no deeper than the budget.
@@ -103,7 +104,7 @@ fn depth_budget_is_set_on_the_command_line() {
 
 #[test]
 fn a_variable_no_goal_fixes_is_proved_as_a_work_variable() {
-    // `ax-mp`'s `ph` is a work variable, which `!` binds from the hypotheses (0601ac); it used
+    // `ax-mp`'s `ph` is a work variable, which `!` binds from the hypotheses; it used
     // to be left without substitution, and the export failed.
     let output = rumm(&fixtures(), &["export_panic.rmm"]);
     let out = stdout(&output);
@@ -129,7 +130,7 @@ fn succeeded(section: &str) -> bool {
 fn distinct_variables_are_checked_during_the_search() {
     let output = rumm(&fixtures(), &["dv.rmm"]);
     let out = stdout(&output);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 6, "{}", out);
 
@@ -167,7 +168,7 @@ fn distinct_variables_are_checked_during_the_search() {
 fn statements_from_the_goal_on_cannot_be_cited() {
     let output = rumm(&fixtures(), &["order.rmm"]);
     let out = stdout(&output);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 5, "{}", out);
     // `later` follows `earlier` and has the same statement (the shape of rehalfcl / rehalfcld).
@@ -239,7 +240,8 @@ fn run_on_setmm(setmm: &str, script: &str) -> String {
     let output = rumm(&dir, &["script.rmm"]);
     let out = stdout(&output);
     let _ = fs::remove_dir_all(&dir);
-    assert!(output.status.success(), "{}", stderr(&output));
+    // Some of the stock proofs fail, which is for the caller to check: the run itself must not.
+    assert!(out.ends_with("Done.\n"), "{}", stderr(&output));
     out
 }
 
@@ -313,12 +315,12 @@ fn set_rmm_library_tactics() -> String {
     set_rmm_library().lines().filter(|l| !l.starts_with("load ")).collect::<Vec<_>>().join("\n")
 }
 
-/// The proofs of the 0526 sample (`reals`, `definition`...), gated on `RUMM_SETMM`. Their
+/// The proofs of a sample (`reals`, `definition`...), gated on `RUMM_SETMM`. Their
 /// `rehalfcl` and `absval` are the shapes which used to go wrong: citing `rehalfcld`, which depends
 /// on `rehalfcl`, and `$d`.
 #[test]
 fn sample_proofs_on_setmm() {
-    let sample = fs::read_to_string(fixtures().join("sample_0526.rmm")).unwrap();
+    let sample = fs::read_to_string(fixtures().join("sample_setmm.rmm")).unwrap();
     let Some(setmm) = setmm() else { return };
     let library = set_rmm_library().replace("load \"examples/rummex1.mm\"", "load \"set.mm\"");
     let out = run_on_setmm(&setmm, &format!("{}\n{}", library, sample));
@@ -332,8 +334,8 @@ fn sample_proofs_on_setmm() {
     assert!(!section_of(&out, "rehalfcl").contains(":rehalfcld "));
 }
 
-/// `solver3.rmm` of mm-tactics (a port of MM1's `tauto`), on `solver3.mm` (set.mm cut after its
-/// last goal, `re2luk3`): every one of its 786 propositional tautologies is proved, `trujust` and
+/// `solver3.rmm` of mm-tactics (a port of MM1's `tauto`), on `solver3.mm` (what it needs of
+/// set.mm): every one of its 786 propositional tautologies is proved, `trujust` and
 /// `df-tru` included (mm-tactics comments them out: rumm panicked writing them out). Its proofs
 /// cite `tru`, `pm2.18i`... which come after most of the goals, hence `--cite-later`; `simp-11l`
 /// and `simp-11r` nest deeper than the default depth limit.
@@ -365,7 +367,7 @@ fn databases_declare_no_metavariables() {
     let mut files: Vec<PathBuf> = fs::read_dir(fixtures()).unwrap().map(|e| e.unwrap().path()).collect();
     files.extend(fs::read_dir(root.join("rumm/examples")).unwrap().map(|e| e.unwrap().path()));
     let mut seen = 0;
-    // The fixtures of the refusal tests (0601f) declare such symbols on purpose.
+    // The fixtures of the refusal tests declare such symbols on purpose.
     let refused = |f: &PathBuf| {
         let name = f.file_name().unwrap().to_string_lossy();
         name.starts_with("declares_amp_") || name == "upstream_examples.mm"
@@ -396,7 +398,7 @@ fn the_number_of_metavariables_is_not_limited_by_a_declaration() {
 fn a_metavariable_has_the_typecode_of_its_letter() {
     let output = rumm(&fixtures(), &["typecode.rmm"]);
     let out = stdout(&output);
-    assert!(output.status.success(), "{}{}", out, stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}{}", out, stderr(&output));
     let results = outcomes(&out);
     // The class metavariable `&C1` for the wff variable `ps`: a tactic error ...
     assert!(results[0].starts_with("Failure: WrongTypecode"), "{:?}", results);
@@ -411,8 +413,8 @@ fn a_metavariable_never_reaches_a_complete_proof() {
     assert!(output.status.success(), "{}{}", out, stderr(&output));
     let results = outcomes(&out);
     assert_eq!(results.len(), 3, "{}", out);
-    // A work variable given for a variable is bound by the goal, as in a stepwise request
-    // (0601ac): the proofs are complete, with no work variable in the export.
+    // A work variable given for a variable is bound by the goal, as in a stepwise
+    // request: the proofs are complete, with no work variable in the export.
     assert_eq!(results, vec!["Success"; 3], "{:?}", results);
     assert!(section(&out, 1).contains("qed::id |- ( ph -> ph )"));
     assert!(section(&out, 2).contains("qed::id |- ( ph -> ph )"));
@@ -428,7 +430,7 @@ fn a_metavariable_never_reaches_a_complete_proof() {
 }
 
 /// A database declaring a symbol reserved for work variables is refused at load: one error
-/// naming it, no knife redeclaration diagnostic, no proof run (0601f).
+/// naming it, no knife redeclaration diagnostic, no proof run.
 #[test]
 fn a_database_declaring_a_reserved_symbol_runs_no_proof() {
     let output = rumm(&fixtures(), &["declares_amp.rmm"]);
@@ -439,7 +441,7 @@ fn a_database_declaring_a_reserved_symbol_runs_no_proof() {
     assert!(!all.contains("Redeclared") && !all.contains("Proof for"), "{}", all);
 }
 
-/// A batch run binds work variables as a stepwise request does (0601ac): the middle formula of
+/// A batch run binds work variables as a stepwise request does: the middle formula of
 /// the inner `syl` is fixed by its first subproof, with no `with`.
 #[test]
 fn a_batch_proof_leaves_a_middle_formula_to_its_subproofs() {
@@ -449,7 +451,7 @@ fn a_batch_proof_leaves_a_middle_formula_to_its_subproofs() {
     assert!(out.contains("( ps -> th )") && out.contains("( ch -> th )"), "{}", out);
 }
 
-/// `--fill-setvars` (0601ad): a setvar work variable nothing binds becomes a setvar the proof
+/// `--fill-setvars`: a setvar work variable nothing binds becomes a setvar the proof
 /// doesn't use; a wff one is still a failure.
 #[test]
 fn fill_setvars_binds_a_leftover_setvar() {
@@ -460,6 +462,21 @@ fn fill_setvars_binds_a_leftover_setvar() {
     assert!(out.contains("|- A. x ph"), "{}", out);
     let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "loose.rmm"]));
     assert_eq!(outcomes(&out), vec!["Failure: UnresolvedMetavariables(\"&W1\")"], "{}", out);
+}
+
+/// `--fill-setvars` prefers a setvar whose `$d` the theorem declares, for all of those it fills;
+/// without one, the failure names the `$d` which is missing.
+#[test]
+fn fill_setvars_prefers_a_setvar_whose_dv_is_declared() {
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "fill_dv.rmm"]));
+    let results = outcomes(&out);
+    assert_eq!(&results[..2], ["Success", "Success"], "{}", out);
+    assert!(section(&out, 1).lines().any(|l| l == "$d ph z"), "{}", out);
+    assert!(["$d ph z", "$d ps x"].iter().all(|d| section(&out, 2).lines().any(|l| l == *d)), "{}", out);
+    assert!(results[2].contains("doesn't declare $d x ph"), "{}", out);
+    // When any `$d` is adopted, the first one is as good as another.
+    let out = stdout(&rumm(&fixtures(), &["--fill-setvars", "--adopt-dv", "fill_dv.rmm"]));
+    assert!(section(&out, 1).lines().any(|l| l == "$d ph x"), "{}", out);
 }
 
 /// `--fill-setvars` compares variables by name: set.mm's `x` has a local `$f` (`vx.wal`) before
@@ -481,7 +498,7 @@ fn use_arguments_carry_the_bindings_of_the_caller() {
     assert_eq!(outcomes(&out), vec!["Success", "Success"], "{}", out);
 }
 
-/// `--adopt-dv` (0601ad): a `$d` the proof needs and the theorem doesn't declare is exported
+/// `--adopt-dv`: a `$d` the proof needs and the theorem doesn't declare is exported
 /// instead of refused; a pair whose two sides share a variable is refused either way.
 #[test]
 fn adopt_dv_exports_the_distinct_variables_a_proof_needs() {
@@ -498,7 +515,7 @@ fn adopt_dv_exports_the_distinct_variables_a_proof_needs() {
 
 /// `id` from `ax-mp`, `ax-1` and `ax-2` on a minimal propositional database (Metamath list,
 /// "Work variables for knife-based tools", November 2026). Only the first `ax-1` is given a
-/// substitution: the other variables are work variables the later subproofs bind (0601ac).
+/// substitution: the other variables are work variables the later subproofs bind.
 #[test]
 fn id_from_the_first_two_axioms() {
     let output = rumm(&fixtures(), &["--quiet", "id.rmm"]);
@@ -515,7 +532,7 @@ fn id_from_the_first_two_axioms() {
     }
 }
 
-/// 0802: a batch run reports an `apply` which doesn't fit its goal as a stepwise request does.
+/// A batch run reports an `apply` which doesn't fit its goal as a stepwise request does.
 #[test]
 fn a_mismatch_is_described_in_a_batch_run() {
     let dir = std::env::temp_dir().join(format!("rumm-mismatch-{}", std::process::id()));
@@ -645,7 +662,68 @@ fn batch_fresh_names_follow_the_included_maximum() {
     let root = dir.join("root.rmm");
     fs::write(&root, format!("load \"{}\"\ninclude \"child.rmm\"\ntactics low () {{ match goal $ &W1 $ ? }}\nproof ~sylex {{ use advance }}\n", fixtures().join("step.mm").display())).unwrap();
     let output = rumm(&fixtures(), &[root.to_str().unwrap()]);
-    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stdout(&output).contains("&W4"), "{}", stdout(&output));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A script run from `dir`, on the fixture `database`.
+fn run_script(dir: &Path, database: &str, script: &str) -> Output {
+    fs::write(dir.join("root.rmm"), format!("load \"{}\"\n{}", fixtures().join(database).display(), script)).unwrap();
+    rumm(dir, &["--quiet", "root.rmm"])
+}
+
+#[test]
+fn a_failed_proof_sets_the_exit_status() {
+    let dir = std::env::temp_dir().join(format!("rumm-status-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (good, bad) = ("proof ~sylex { apply ~syl ! ! }\n", "proof ~sylex { apply ~id }\n");
+    let output = run_script(&dir, "step.mm", good);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    // The proofs after the failed one still run.
+    let output = run_script(&dir, "step.mm", &format!("{}{}", bad, good));
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(outcomes(&stdout(&output))[1], "Success");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A misspelt label in the script itself is an error, where it is; only the tactics of an included
+/// file are skipped for it.
+#[test]
+fn a_missing_label_in_a_tactics_of_the_root_script_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("rumm-root-label-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let tactics = "tactics foo () { apply ~nosuch }\n";
+    let output = run_script(&dir, "step.mm", &format!("{}proof ~sylex {{ apply ~syl ! ! }}\n", tactics));
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{}", err);
+    assert!(err.contains("Unknown label ~nosuch") && err.contains("root.rmm:2"), "{}", err);
+    assert!(outcomes(&stdout(&output)).is_empty());
+    fs::write(dir.join("child.rmm"), tactics).unwrap();
+    let output = run_script(&dir, "step.mm", "include \"child.rmm\"\nproof ~sylex { apply ~syl ! ! }\n");
+    assert!(output.status.success() && stderr(&output).contains("tactics foo skipped"), "{}", stderr(&output));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The formulas of the proofs of an included file may hold any token, known or not; a proof
+/// which the end of the file cuts short is an error, as it would hide the tactics after it.
+#[test]
+fn a_skipped_child_proof_hides_no_tactics() {
+    let dir = std::env::temp_dir().join(format!("rumm-child-proof-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let root = "include \"child.rmm\"\nproof ~sylex { use good }\n";
+    let good = "tactics good () { apply ~syl ! ! }\n";
+    for formula in ["( A \" C ) = B", "{ A }", "} {", "a // b", "/* A", "tactics proof"] {
+        fs::write(dir.join("child.rmm"), format!("proof ~x {{ match goal $ {} $ ! }}\n{}", formula, good)).unwrap();
+        let output = run_script(&dir, "step.mm", root);
+        assert_eq!(outcomes(&stdout(&output)), vec!["Success"], "{}: {}{}", formula, stdout(&output), stderr(&output));
+    }
+    for (proof, expected) in [("proof ~x { apply ~id\n", "'}'"), ("proof ~x { match goal $ ph ! }\n", "'$'")] {
+        fs::write(dir.join("child.rmm"), format!("{}{}", proof, good)).unwrap();
+        let output = run_script(&dir, "step.mm", root);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{}", err);
+        assert!(err.contains("Unexpected end of file") && err.contains(expected) && err.contains("child.rmm"), "{}", err);
+    }
     fs::remove_dir_all(dir).unwrap();
 }

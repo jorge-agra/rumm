@@ -16,7 +16,7 @@ A tactics script without parameters may carry *tags*, which [`usetag`](#the-uset
 ```
 tactics <tactics name> () tags [<tag>, ..., <tag>] <tactics>
 ```
-A tactics script that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. Any other error in the file, or an unknown label in a root `proof`, still stops Rumm from loading it.
+A tactics script of an included file, or of the library of a `rumm serve` request, that cites a theorem the database does not have is skipped, with a warning naming the script and the missing labels, and the rest of the file is still used. In `rumm file.rmm` the warning goes to stderr; in `rumm serve` it is in the `warnings` of the response. In the file `rumm file.rmm` runs, an unknown label is an error wherever it is, and, as any other error in a file, stops Rumm from loading it.
 
 Tactics scripts allow modularity. Common proof schemes can be described in script tactics, and reused in several proofs, or as sub-tactics.
 
@@ -60,7 +60,8 @@ keeps the original dictionary position and uses the replacement's tags for `uset
 
 Every child `load` is ignored with a warning; it never opens or changes the database. Every
 child `proof` is ignored with a warning, including multiline proofs and proofs of unknown
-labels: no proof label is resolved. Only root proofs run in batch or supply a missing tactic
+labels: no proof label is resolved. A proof the end of the child file cuts short (an unclosed
+`{` or `$`) is an error. Only root proofs run in batch or supply a missing tactic
 for `prove`. A child tactic citing a missing label is skipped with a warning such as
 `child.rmm: tactics bad skipped: the database has no ~missing`. Other child syntax errors
 fail the root parse before batch proofs run. Include errors name the attempted path, including
@@ -345,7 +346,7 @@ Tactics can call each other recursively, and a script can make them loop (`equal
 
 By default a proof may only cite statements that come before its theorem in the database, so that it verifies in place. Applying a later statement fails with `CitedAfterGoal`, and `find` does not see later statements. `--cite-later` lifts this restriction: each theorem is proved as if it were added at the end of the database, so it may cite any statement, itself included. Such proofs do not verify in place.
 
-`--fill-setvars` replaces each setvar metavariable left unbound with a setvar that the proof does not already use, taken in database order. Metavariables of other types still make the proof fail.
+`--fill-setvars` replaces each setvar metavariable left unbound with a setvar that the proof does not already use: the first one in database order whose `$d` conditions the theorem declares, or the first one if there is none. Metavariables of other types still make the proof fail.
 
 `--adopt-dv` accepts `$d` conditions that a cited theorem requires but the theorem being proved does not declare. Instead of failing, Rumm adds them to the exported proof (`$d ph x`). A `$d` whose two sides share a variable (as `$d x x` would) is still an error.
 
@@ -363,7 +364,7 @@ Failure: UnificationFailed: ax-1 concludes ( &W1 -> ( &W2 -> &W1 ) ), which does
 ```
 Metavariables in the theorem's conclusion are the variables that nothing determined yet. The first difference takes into account what matching the parts before it determined (here, `&W1` is `ps`). An `apply` inside a `try`, `match` or `find` that fails as a whole is not described: the failure is then the one of the `try` (`NoMatchFound`).
 
-Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1.
+Errors while loading the database or the script are reported with the file and a diagnostic, and Rumm exits with status 1. It also does when a proof of the script fails, once all of them have run.
 
 ## Theorems
 

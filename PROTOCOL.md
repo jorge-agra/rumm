@@ -39,7 +39,7 @@ of times the process has loaded the database, which stays at 1 however many requ
 - The library contains `tactics` definitions, and may contain `proof` lines. Its `load` line is
   ignored, with a warning, since the server always uses its own database.
 - A `tactics` definition that cites a label the database does not have is skipped, with a warning
-  such as `tactics closure_sin skipped: the database has no ~sincld`. The rest of the library is
+  such as `<library_text>: tactics closure_sin skipped: the database has no ~sincld`. The rest of the library is
   used. An unknown label in `tactic` itself is a `tactic-parse` error.
 - A path `library` supports `include "child.rmm"`, nested relative paths resolved from each
   containing file, and absolute paths. Included tactics share the process database and may
@@ -143,8 +143,9 @@ may cite any statement, and its `$d` conditions are whatever the steps need.
 Each step is one of:
 
 - a hypothesis, labelled `h1`, `h2`, ...: `ref` is the label of its `$e`, and `hyps` is empty. For
-  a database theorem it must be one of the theorem's own hypotheses, with the same expression; for
-  `null`, any label is accepted.
+  a database theorem it must be one of the theorem's own hypotheses, with the same expression
+  (`ref` may then be `null`: the expression tells which);
+  for `null`, any label is accepted.
 - an open goal: `ref` is `null` and `hyps` is empty. An open goal left by `{ decide ... }` also has
   a `"deciders"` list, which rumm sets and preserves.
 - a proved step: `ref` is the axiom or theorem it cites, and `hyps` the steps it uses as that
@@ -157,9 +158,10 @@ Each step is one of:
 letter table instead, as in `"work_var_types": {"W": "wff", "X": "class"}` (like MMX's
 `workVarTypes()`). Metavariables are never declared in the database.
 
-Steps may be in any order. rumm checks the state before using it: a step that does not follow
-from its `ref` and `hyps`, a `ref` that is not in the database, or a `$d` the theorem does not
-declare is reported as an error naming the step. Local theorems are not supported as `ref`.
+Steps may be in any order. The one labelled `qed` is the conclusion: for a database theorem it must
+be what the theorem states. rumm checks the state before using it: a step that does not follow
+from its `ref` and `hyps` or depends on itself, a `qed` or a hypothesis that is not the theorem's,
+a `ref` that is not in the database, or a `$d` the theorem does not declare is reported as an error naming the step. Local theorems are not supported as `ref`.
 
 ### The response
 
@@ -214,7 +216,8 @@ If nothing cites the goal, the request fails with `goal-is-a-hypothesis`.
 
 `unbound` lists the metavariables left in the state, whether or not there are open goals. A state
 with no open goals but some metavariables left is a normal result with `"proved": false`; it is up
-to the caller to bind them. `"proved": true` means the state is a complete proof.
+to the caller to bind them. `"proved": true` means the state is a complete proof; for a database theorem it
+takes a `qed` step.
 
 Besides the error kinds of `prove`, `apply` can fail with `unknown-goal`, `goal-not-open`,
 `invalid-state`, `invalid-expression`, `invalid-work-var-types`, `unknown-ref`,

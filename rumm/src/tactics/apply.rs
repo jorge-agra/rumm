@@ -107,7 +107,7 @@ impl Apply {
         Ok(())
     }
 
-    /// The application, in a batch run as in a stepwise request (0601ac). The goal may hold
+    /// The application, in a batch run as in a stepwise request. The goal may hold
     /// work variables, which the statement can bind: each variable of the statement is a fresh work variable (or the
     /// formula given to it by `with`), unified with the goal; those the goal doesn't determine
     /// stay work variables of the subgoals. The subgoals are then proved by `prove_hypotheses`.

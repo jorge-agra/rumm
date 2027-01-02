@@ -37,6 +37,9 @@ pub enum ProofStep {
     },
 }
 
+/// How many bindings `ProofStep::fill_setvars` tries to find setvars whose `$d` are declared.
+const MAX_SETVAR_CHOICES: usize = 1000;
+
 /// Why a finished proof can't be exported.
 #[derive(Debug)]
 pub enum ExportError {
@@ -209,7 +212,17 @@ impl ProofStep {
     /// of the database which no term of the proof nor of `others` uses (by name: whichever of
     /// its `$f` a term holds), in database order: a
     /// fresh bound variable, as MMX's `fillSetvars`. Fails if none is left.
-    pub fn fill_setvars(&self, db: &Db, others: &[Term], subst: &Subst) -> std::result::Result<Subst, TacticsError> {
+    ///
+    /// Setvars for which `allowed` holds (the `$d` of the proof, under the bindings it is given)
+    /// are preferred. When there are none, the first ones are taken, and the check of the
+    /// finished proof says what is wrong with them.
+    pub fn fill_setvars(
+        &self,
+        db: &Db,
+        others: &[Term],
+        subst: &Subst,
+        allowed: &dyn Fn(&Subst) -> bool,
+    ) -> std::result::Result<Subst, TacticsError> {
         let Some(setvar) = db.get_symbol("setvar".to_string()) else { return Ok(subst.clone()) };
         let mut left = Vec::new();
         let mut used = Vec::new();
@@ -223,19 +236,55 @@ impl ProofStep {
         }
         // A variable is used whichever of its `$f` the terms hold: compared by name.
         let used: Vec<String> = used.iter().filter_map(|l| db.floating_variable_name(*l)).collect();
-        let mut pool = db
+        let pool: Vec<Label> = db
             .floating_of_typecode(setvar)
             .into_iter()
-            .filter(|l| db.floating_variable_name(*l).map_or(false, |name| !used.contains(&name)));
-        let mut filled = subst.clone();
-        for (id, typecode) in left.into_iter().filter(|(_, tc)| *tc == setvar) {
-            let label = pool.next().ok_or_else(|| {
-                TacticsError::MetavariableUnavailable("no unused setvar is left for a setvar work variable".to_string())
-            })?;
-            filled = filled.extend(id, Term::Const(label));
-            let _ = typecode;
+            .filter(|l| db.floating_variable_name(*l).map_or(false, |name| !used.contains(&name)))
+            .collect();
+        let mut ids: Vec<u32> = Vec::new();
+        for (id, _) in left.into_iter().filter(|(_, tc)| *tc == setvar) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
         }
-        Ok(filled)
+        if ids.len() > pool.len() {
+            return Err(TacticsError::MetavariableUnavailable("no unused setvar is left for a setvar work variable".to_string()));
+        }
+        // A `$d` which already fails is not for the choice of a setvar to mend.
+        let mut budget = MAX_SETVAR_CHOICES;
+        if !ids.is_empty() && allowed(subst) {
+            if let Some(filled) = Self::choose_setvars(&ids, &pool, subst, allowed, &mut budget) {
+                return Ok(filled);
+            }
+        }
+        Ok(ids.iter().zip(&pool).fold(subst.clone(), |filled, (id, label)| filled.extend(*id, Term::Const(*label))))
+    }
+
+    /// Binds each of `ids` to a setvar of its own in `pool`, the first ones which `allowed`
+    /// accepts, going back on a choice which leaves none for a later one. `None` if there is no
+    /// such choice, or once `budget` bindings were tried.
+    fn choose_setvars(
+        ids: &[u32],
+        pool: &[Label],
+        subst: &Subst,
+        allowed: &dyn Fn(&Subst) -> bool,
+        budget: &mut usize,
+    ) -> Option<Subst> {
+        let Some((id, rest)) = ids.split_first() else { return Some(subst.clone()) };
+        for (index, label) in pool.iter().enumerate() {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
+            let filled = subst.extend(*id, Term::Const(*label));
+            if allowed(&filled) {
+                let others: Vec<Label> = pool.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, l)| *l).collect();
+                if let Some(filled) = Self::choose_setvars(rest, &others, &filled, allowed, budget) {
+                    return Some(filled);
+                }
+            }
+        }
+        None
     }
 
     /// The proof as a proof tree. Fails if work variables are left, or if a citation can't be
@@ -315,7 +364,10 @@ pub fn prove_theorem(
         context.set_options(options);
         let (step, mut subst) = tactics.execute(&mut context)?;
         if options.fill_setvars {
-            subst = step.instantiate(&subst).fill_setvars(&db, &[], &subst)?;
+            let proof = step.instantiate(&subst);
+            let dv_theorem = context.dv_theorem();
+            let allowed = |filled: &Subst| proof.instantiate(filled).distinct_variables(&db, dv_theorem).is_ok();
+            subst = proof.fill_setvars(&db, &[], &subst, &allowed)?;
         }
         let context = context.with_subst(subst);
         Ok((step.instantiate(context.subst()), context))

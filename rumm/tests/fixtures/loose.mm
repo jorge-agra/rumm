@@ -1,4 +1,4 @@
-$( For the batch test of a work variable left unbound (0601ac): `k` (a toy, not sound) proves
+$( For the batch test of a work variable left unbound: `k` (a toy, not sound) proves
    anything of its shape, so nothing fixes the `ph` of `id` below it. $)
 $c ( ) -> wff |- $.
 $( $j syntax 'wff'; syntax '|-' as 'wff'; $)

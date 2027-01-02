@@ -1,4 +1,4 @@
-$( For `--fill-setvars` (review of 0601ad): `x` has two `$f`, a local one (as set.mm's
+$( For `--fill-setvars`: `x` has two `$f`, a local one (as set.mm's
    `vx.wal`) and the global one. The setvar work variable which `$d x y` of `ex` keeps apart
    from `x` must not be filled with `x` through its other `$f`. $)
 $c ( ) -> A. = wff setvar |- $.

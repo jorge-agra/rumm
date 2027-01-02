@@ -1,4 +1,4 @@
-$( For `--fill-setvars` (0601ad): the proof of `th` goes through `A. x ph` for some `x` which
+$( For `--fill-setvars`: the proof of `th` goes through `A. x ph` for some `x` which
    nothing fixes. $)
 $c ( ) -> A. wff setvar |- $.
 $( $j syntax 'wff'; syntax 'setvar'; syntax '|-' as 'wff'; $)

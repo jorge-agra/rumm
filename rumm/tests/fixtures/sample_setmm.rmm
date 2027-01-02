@@ -1,4 +1,4 @@
-// The tactics and proofs of the 0526 sample, appended to the library of `set.rmm`
+// The tactics and proofs of a sample on set.mm, appended to the library of `set.rmm`
 // (every line before its first `proof`). They need set.mm: see `sample_proofs_on_setmm`.
 
 tactics nonzero ()

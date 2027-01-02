@@ -303,8 +303,8 @@ fn new_steps_never_take_a_label_of_the_state_and_work_variables_are_fresh() {
 #[test]
 fn a_goal_closed_by_a_hypothesis_alone_cannot_be_the_conclusion() {
     let mut session = Session::on(&fixture("step.mm"));
-    let state = json!({ "theorem": "sylex", "dv": [], "steps": [
-        step("h1", "|- ( ph -> ps )", Some("sylex.1"), &[]),
+    let state = json!({ "theorem": null, "dv": [], "steps": [
+        step("h1", "|- ( ph -> ps )", Some("x.1"), &[]),
         step("qed", "|- ( ph -> ps )", None, &[]),
     ] });
     let r = session.apply(&state, "qed", "!");
@@ -313,7 +313,7 @@ fn a_goal_closed_by_a_hypothesis_alone_cannot_be_the_conclusion() {
 }
 
 /// `proved` is a claim about the whole state: a work variable left in a state with no open
-/// goal can't be proved. The request succeeds, and says which work variables are left (0601e).
+/// goal can't be proved. The request succeeds, and says which work variables are left.
 #[test]
 fn a_state_with_no_open_goal_and_a_work_variable_left_is_not_complete() {
     let mut session = Session::on(&fixture("step.mm"));
@@ -338,6 +338,103 @@ fn a_hypothesis_of_a_theorem_must_be_one_of_its_own() {
         step("qed", "|- ( ph -> ch )", None, &[]),
     ] });
     assert_eq!(session.apply(&state, "qed", "{ apply ~syl ? ? }")["error"]["kind"], json!("invalid-state"));
+}
+
+/// What must be refused as `invalid-state`, whose message holds `message`.
+fn refused(session: &mut Session, state: &Value, goal: &str, tactic: &str, message: &str) {
+    let r = session.apply(state, goal, tactic);
+    assert_eq!(r["error"]["kind"], json!("invalid-state"), "{}", r);
+    assert!(r["error"]["message"].as_str().unwrap().contains(message), "{}", r);
+    assert_eq!(r["proved"], json!(false), "{}", r);
+}
+
+#[test]
+fn a_step_which_depends_on_itself_is_refused() {
+    let mut session = Session::on(&fixture("dv.mm"));
+    let goal = step("s9", "|- ( ph -> ph )", None, &[]);
+    let itself = json!({ "theorem": null, "steps": [step("s1", "|- ph", Some("ax-mp"), &["s1", "s9"]), goal] });
+    refused(&mut session, &itself, "s9", "{ apply ~later }", "step s1 depends on itself");
+    // Through another step; `s3`, which only cites them, is not the one named.
+    let pair = json!({ "theorem": null, "steps": [
+        step("s3", "|- ph", Some("ax-mp"), &["s1", "s9"]),
+        step("s1", "|- ph", Some("ax-mp"), &["s2", "s9"]),
+        step("s2", "|- ph", Some("ax-mp"), &["s1", "s9"]),
+        goal,
+    ] });
+    refused(&mut session, &pair, "s9", "{ apply ~later }", "depends on itself");
+    assert!(!message(&session.apply(&pair, "s9", "{ apply ~later }")).contains("s3"));
+    // A step may come before those it cites, and be cited twice.
+    let forward = json!({ "theorem": null, "steps": [
+        step("s1", "|- ( ph -> ph )", Some("ax-mp"), &["s9", "s2"]),
+        step("s2", "|- ( ( ph -> ph ) -> ( ph -> ph ) )", Some("later"), &[]),
+        goal,
+    ] });
+    assert_eq!(ok(&session.apply(&forward, "s9", "{ apply ~later }"))["proved"], json!(true));
+}
+
+#[test]
+fn a_hypothesis_without_a_label_must_still_be_one_of_the_theorem() {
+    let mut session = Session::on(&fixture("step.mm"));
+    let state = |h2: Value| json!({ "theorem": "sylex", "steps": [
+        step("h1", "|- ( ph -> ps )", None, &[]), h2, step("qed", "|- ( ph -> ch )", None, &[]),
+    ] });
+    let own = state(step("h2", "|- ( ps -> ch )", None, &[]));
+    assert_eq!(ok(&session.apply(&own, "qed", "{ apply ~syl ! ! }"))["proved"], json!(true));
+    for expr in ["|- ( ps -> ph )", "wff ( ps -> ch )"] {
+        refused(&mut session, &state(step("h2", expr, None, &[])), "qed", "{ apply ~syl ? ? }", "step h2 is not a hypothesis");
+    }
+}
+
+#[test]
+fn the_conclusion_must_be_what_the_theorem_states() {
+    let mut session = Session::on(&fixture("dv.mm"));
+    let state = |label: &str, expr: &str| json!({ "theorem": "later", "steps": [step(label, expr, None, &[])] });
+    refused(&mut session, &state("qed", "|- ( ps -> ( ph -> ps ) )"), "qed", "{ apply ~ax-1 }", "not what the theorem states");
+    refused(&mut session, &state("qed", "wff ( ph -> ph )"), "qed", "{ apply ~wi }", "not what the theorem states");
+    // Without a `qed`, nothing says the theorem is proved.
+    let r = session.apply(&state("s1", "|- ( ps -> ( ph -> ps ) )"), "s1", "{ apply ~ax-1 }");
+    assert_eq!(ok(&r)["proved"], json!(false), "{}", r);
+}
+
+/// `wi` states `wff ( ph -> ps )`: it is no proof of `|- ( ph -> ps )`.
+#[test]
+fn a_syntax_axiom_proves_no_statement() {
+    let mut session = Session::on(&fixture("dv.mm"));
+    let state = json!({ "theorem": null, "steps": [
+        step("s1", "|- ( ph -> ps )", Some("wi"), &[]), step("qed", "|- ( ph -> ph )", None, &[]),
+    ] });
+    refused(&mut session, &state, "qed", "{ apply ~later }", "step s1 does not follow from wi");
+    let goal = json!({ "theorem": null, "steps": [step("qed", "|- ( ph -> ps )", None, &[])] });
+    assert_eq!(session.apply(&goal, "qed", "{ apply ~wi }")["error"]["kind"], json!("step-mismatch"));
+}
+
+#[test]
+fn cite_later_lifts_the_database_order_in_apply_too() {
+    let mut session = Session::on(&fixture("dv.mm"));
+    let state = json!({ "theorem": "earlier", "steps": [step("qed", "|- ( ph -> ph )", None, &[])] });
+    let request = json!({ "method": "apply", "cite_later": true, "state": state, "goal": "qed", "tactic": "{ apply ~later }" });
+    assert_eq!(ok(&session.call(request))["proved"], json!(true));
+    // The `$d` of the theorem are still required.
+    let state = json!({ "theorem": "dvbad", "steps": [step("qed", "|- ( ph -> A. x ph )", None, &[])] });
+    let request = json!({ "method": "apply", "cite_later": true, "state": state, "goal": "qed", "tactic": "{ apply ~ax-5 }" });
+    assert_eq!(session.call(request)["error"]["kind"], json!("distinct-variable"));
+}
+
+/// `fill_setvars` takes the setvar whose `$d` the theorem declares, also when it is another step
+/// of the state which needs it.
+#[test]
+fn fill_setvars_takes_a_setvar_whose_dv_is_declared_in_a_state() {
+    let mut session = Session::on(&fixture("fill_dv.mm"));
+    let hyp = step("h1", "|- ph", Some("one.1"), &[]);
+    let qed = |reference, hyps: &[&str]| step("qed", "|- ph", reference, hyps);
+    let mut fill = |state: Value, goal: &str, tactic: &str| {
+        let r = session.call(json!({ "method": "apply", "fill_setvars": true, "state": state, "goal": goal, "tactic": tactic }));
+        assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
+        assert_eq!(r["state"]["dv"], json!([["ph", "z"]]), "{}", r);
+    };
+    fill(json!({ "theorem": "one", "steps": [hyp, qed(None, &[])] }), "qed", "{ apply ~dum { apply ~gen ! } }");
+    let open = step("s1", "|- A. &S1 ph", None, &[]);
+    fill(json!({ "theorem": "one", "steps": [hyp, open, qed(Some("dum"), &["s1"])] }), "s1", "{ apply ~gen ! }");
 }
 
 fn batch(script: &str) -> String {
@@ -443,7 +540,7 @@ fn worked_sequences_on_setmm() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// A tactic argument left out (0530).
+// A tactic argument left out.
 
 /// `two` declares three tactic parameters and reaches only the first two; `nested` reaches its
 /// first through `try`, after a branch which fails on it.
@@ -562,7 +659,7 @@ fn message(response: &Value) -> &str {
     response["error"]["message"].as_str().unwrap_or_else(|| panic!("no error in {}", response))
 }
 
-/// 0802: an `apply` which doesn't fit its goal shows its conclusion, the goal, and where they differ.
+/// An `apply` which doesn't fit its goal shows its conclusion, the goal, and where they differ.
 #[test]
 fn a_mismatch_shows_the_conclusion_the_goal_and_the_first_difference() {
     let mut session = Session::on(&fixture("step.mm"));

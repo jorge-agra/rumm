@@ -309,33 +309,6 @@ impl Db {
         }
     }
 
-    /// The tokens of a term, as a formula would write them.
-    fn flatten(database: &Database, term: &Term, out: &mut Vec<String>) -> TacticsResult<()> {
-        match term {
-            Term::Work { .. } => return Err(TacticsError::UnificationFailed),
-            Term::Const(l) | Term::Model(l) => {
-                if let Some(sref) = database.statement_by_label(*l) {
-                    out.push(as_str(sref.math_at(1).slice).to_string());
-                }
-            }
-            Term::Node(label, children) => {
-                let Some(sref) = database.statement_by_label(*label) else { return Err(TacticsError::UnificationFailed) };
-                let nset = database.name_result();
-                let mut children = children.iter();
-                for token in sref.math_iter().skip(1) {
-                    let is_variable =
-                        nset.lookup_symbol(token.slice).map(|s| s.stype == SymbolType::Variable).unwrap_or(false);
-                    if !is_variable {
-                        out.push(as_str(token.slice).to_string());
-                    } else if let Some(child) = children.next() {
-                        Self::flatten(database, child, out)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn root_label(term: &Term) -> Option<Label> {
         match term {
             Term::Const(l) | Term::Model(l) | Term::Node(l, _) => Some(*l),
@@ -355,7 +328,7 @@ impl Db {
             return Ok(Formula::from_float(*l, typecode));
         }
         let mut tokens = Vec::new();
-        Self::flatten(&database, term, &mut tokens)?;
+        Self::write_tokens(&database, term, &mut tokens, &mut |_, _| unreachable!("the term holds no work variable"));
         let nset = database.name_result();
         let symbols: Vec<std::result::Result<FormulaToken, _>> = tokens
             .iter()

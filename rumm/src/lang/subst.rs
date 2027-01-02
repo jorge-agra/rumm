@@ -126,7 +126,7 @@ impl Subst {
 }
 
 /// Syntax conversions and label types collected once from a loaded database.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Conversions {
     conversions: HashMap<(TypeCode, TypeCode), Label>,
     types: HashMap<Label, TypeCode>,
@@ -562,7 +562,7 @@ mod tests {
                 vec![work(&db, 102, "class"), Term::Const(label(&db, "cA"))]
             )
         );
-        // No outer-parentheses fallback: only the database grammar is accepted (0601bal A).
+        // No outer-parentheses fallback: only the database grammar is accepted.
         let letters = |c: char| (c == 'C').then(|| tc(&db, "class"));
         let cell = std::cell::RefCell::new(names.clone());
         assert!(parse_term(&db, "( &C1 = A )", &named(&cell, &letters), false).is_err());

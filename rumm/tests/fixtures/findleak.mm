@@ -1,5 +1,5 @@
 $( For the test that a `find` candidate which fails leaves none of its bindings to the next
-   (0601d). The statements are toys, not sound. $)
+   The statements are toys, not sound. $)
 
 $c ( ) -> wff |- $.
 $( $j syntax 'wff'; syntax '|-' as 'wff'; $)

@@ -4,11 +4,11 @@
 //! tactic; rumm returns the new state, and keeps nothing.
 
 use crate::context::{Context, Naming, RunOptions, TermHypotheses, TraceSink};
-use crate::lang::{instance_of, instantiate, scan_metavariables, Db, Letters, ProofStep, Term, VarMap};
+use crate::lang::{instance_of, instantiate, scan_metavariables, Db, Letters, ProofStep, Subst, Term, VarMap};
 use crate::script::Failure;
 use crate::tactics::TacticsError;
 use crate::{Engine, Library};
-use metamath_rs::Label;
+use metamath_rs::{Formula, Label};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -82,7 +82,8 @@ pub struct Applied {
     pub open: Vec<OpenGoal>,
     /// The work variables left in the state (`&W1`), by name.
     pub unbound: Vec<String>,
-    /// The state is complete: no open goal and no work variable left.
+    /// The state is complete: no open goal and no work variable left, and, for a theorem of the
+    /// database, a `qed` step.
     pub proved: bool,
 }
 
@@ -93,6 +94,7 @@ pub struct ApplyOutcome {
 }
 
 /// A step of a state, read.
+#[derive(Clone)]
 struct Step {
     label: String,
     typecode: String,
@@ -107,6 +109,9 @@ impl Step {
         hypothesis_number(&self.label).is_some()
     }
 }
+
+/// The label of the conclusion step.
+const CONCLUSION: &str = "qed";
 
 /// `3` for `h3`.
 fn hypothesis_number(label: &str) -> Option<&str> {
@@ -184,7 +189,8 @@ impl Engine {
 
         let (theorem, steps) = read_state(&db, &request.state)?;
         let dv_theorem = if request.options.adopt_dv { None } else { theorem };
-        let needed_before = settle(&db, theorem, dv_theorem, &steps)?;
+        let order_bound = if request.options.cite_later { None } else { theorem };
+        let needed_before = settle(&db, theorem, order_bound, dv_theorem, &steps)?;
         let goal_index = steps
             .iter()
             .position(|s| s.label == request.goal)
@@ -221,7 +227,15 @@ impl Engine {
             .map_err(|e| Failure::of_run(&e, &db, Naming::new(highest.clone(), letters.clone())))?;
         if request.options.fill_setvars {
             let others: Vec<Term> = steps.iter().map(|s| instantiate(&s.term, &subst)).collect();
-            subst = tree.instantiate(&subst).fill_setvars(&db, &others, &subst).map_err(|e| Failure::from_tactics_error(&e))?;
+            let proof = tree.instantiate(&subst);
+            // The `$d` of the other steps count too: what is filled is replaced in them.
+            let allowed = |filled: &Subst| {
+                let filled_steps: Vec<Step> =
+                    steps.iter().map(|s| Step { term: instantiate(&s.term, filled), ..s.clone() }).collect();
+                proof.instantiate(filled).distinct_variables(&db, dv_theorem).is_ok()
+                    && settle(&db, theorem, order_bound, dv_theorem, &filled_steps).is_ok()
+            };
+            subst = proof.fill_setvars(&db, &others, &subst, &allowed).map_err(|e| Failure::from_tactics_error(&e))?;
         }
 
         // What the tactic bound is replaced everywhere: in what it built and in the other steps
@@ -321,7 +335,7 @@ impl Engine {
         // from what it cites, and the `$d` it needs must be declared.
         let mut state = State { theorem: request.state.theorem.clone(), steps: new_steps, dv: Vec::new() };
         let (_, read) = read_state(&db, &state)?;
-        let needed = settle(&db, theorem, dv_theorem, &read).map_err(|f| {
+        let needed = settle(&db, theorem, order_bound, dv_theorem, &read).map_err(|f| {
             if f.kind == "invalid-state" { Failure::new("step-mismatch", f.message) } else { f }
         })?;
         let mut dv: BTreeSet<(String, String)> = BTreeSet::new();
@@ -348,7 +362,9 @@ impl Engine {
         }
         unbound.sort();
         unbound.dedup();
-        let proved = open.is_empty() && unbound.is_empty();
+        // `settle` checked that the conclusion is the theorem's, if there is one.
+        let concluded = theorem.is_none() || read.iter().any(|s| s.label == CONCLUSION);
+        let proved = open.is_empty() && unbound.is_empty() && concluded;
         Ok(Applied { produced, updated, removed, state, open, unbound, proved })
     }
 }
@@ -473,25 +489,51 @@ fn read_state(db: &Db, state: &State) -> std::result::Result<(Option<Label>, Vec
 
 /// Checks that each step follows from the statement it cites and the steps it cites as
 /// hypotheses, and gives the `$d` the citations need (as pairs of variable names, ordered).
-/// A citation which violates a `$d`, or one the theorem doesn't declare, is a failure.
-fn settle(db: &Db, theorem: Option<Label>, dv_theorem: Option<Label>, steps: &[Step]) -> std::result::Result<BTreeSet<(String, String)>, Failure> {
+/// A citation which violates a `$d`, or one the theorem doesn't declare, is a failure. So are a
+/// step which depends on itself, and, for a theorem of the database, a hypothesis which is not
+/// one of its own or a `qed` which is not its conclusion. `order_bound` is the theorem whose
+/// position bounds what may be cited, `dv_theorem` the one whose `$d` are required.
+fn settle(
+    db: &Db,
+    theorem: Option<Label>,
+    order_bound: Option<Label>,
+    dv_theorem: Option<Label>,
+    steps: &[Step],
+) -> std::result::Result<BTreeSet<(String, String)>, Failure> {
     let index: HashMap<&str, usize> = steps.iter().enumerate().map(|(i, s)| (s.label.as_str(), i)).collect();
     let cited_step = |name: &str| index.get(name).or_else(|| index.get(format!("h{}", name).as_str())).copied();
     let mut needed = BTreeSet::new();
-    let frame_hyps = theorem.and_then(|t| db.get_theorem_formulas(t)).map(|(_, hyps)| hyps);
-    for step in steps {
+    let states = |step: &Step, formula: &Formula| {
+        step.typecode == db.typecode_name(formula) && db.term_of(formula, false).same(&step.term)
+    };
+    let frame = theorem.and_then(|t| db.get_theorem_formulas(t));
+    if let (Some((conclusion, _)), Some(&qed)) = (&frame, index.get(CONCLUSION)) {
+        if !states(&steps[qed], conclusion) {
+            return Err(invalid(format!("step {} is not what the theorem states", CONCLUSION)));
+        }
+    }
+    let frame_hyps = frame.map(|(_, hyps)| hyps);
+    // The steps each step cites, by index.
+    let mut cites: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
+    for (position, step) in steps.iter().enumerate() {
         if step.is_hypothesis() {
             if !step.hyps.is_empty() {
                 return Err(invalid(format!("hypothesis step {} cites steps", step.label)));
             }
-            // A hypothesis of a database theorem is one of its own.
-            if let (Some(frame_hyps), Some(reference)) = (&frame_hyps, &step.reference) {
-                let known = frame_hyps.iter().find(|(l, _)| db.label_name(*l) == *reference);
-                match known {
-                    Some((_, formula)) if db.term_of(formula, false).same(&step.term) => {}
-                    Some(_) => return Err(invalid(format!("hypothesis step {} differs from {}", step.label, reference))),
-                    None => return Err(invalid(format!("step {}: {} is not a hypothesis of the theorem", step.label, reference))),
+            // A hypothesis of a database theorem is one of its own, by its label or, without
+            // one, by its statement.
+            match (&frame_hyps, &step.reference) {
+                (Some(frame_hyps), Some(reference)) => {
+                    match frame_hyps.iter().find(|(l, _)| db.label_name(*l) == *reference) {
+                        Some((_, formula)) if states(step, formula) => {}
+                        Some(_) => return Err(invalid(format!("hypothesis step {} differs from {}", step.label, reference))),
+                        None => return Err(invalid(format!("step {}: {} is not a hypothesis of the theorem", step.label, reference))),
+                    }
                 }
+                (Some(frame_hyps), None) if !frame_hyps.iter().any(|(_, formula)| states(step, formula)) => {
+                    return Err(invalid(format!("hypothesis step {} is not a hypothesis of the theorem", step.label)));
+                }
+                _ => {}
             }
             continue;
         }
@@ -513,7 +555,7 @@ fn settle(db: &Db, theorem: Option<Label>, dv_theorem: Option<Label>, steps: &[S
                     ),
                 )
             })?;
-        if !db.precedes(cited, theorem) {
+        if !db.precedes(cited, order_bound) {
             return Err(Failure::from_tactics_error(&TacticsError::CitedAfterGoal(reference.clone())));
         }
         let (conclusion, hypotheses) = db.get_theorem_formulas(cited).expect("an assertion has a frame");
@@ -525,17 +567,52 @@ fn settle(db: &Db, theorem: Option<Label>, dv_theorem: Option<Label>, steps: &[S
         }
         let mismatch = || invalid(format!("step {} does not follow from {} and the steps it cites", step.label, reference));
         let mut map = VarMap::new();
-        if !step.term.match_model(&db.term_of(&conclusion, true), &mut map) {
+        // The typecodes are compared too: a syntax axiom (`wff ( ph -> ps )`) proves no `|-`.
+        if step.typecode != db.typecode_name(&conclusion) || !step.term.match_model(&db.term_of(&conclusion, true), &mut map) {
             return Err(mismatch());
         }
         for ((_, hypothesis), name) in hypotheses.iter().zip(&step.hyps) {
             let child = cited_step(name).ok_or_else(|| invalid(format!("step {} cites {}, which is not a step", step.label, name)))?;
-            if !steps[child].term.match_model(&db.term_of(hypothesis, true), &mut map) {
+            if steps[child].typecode != db.typecode_name(hypothesis)
+                || !steps[child].term.match_model(&db.term_of(hypothesis, true), &mut map)
+            {
                 return Err(mismatch());
             }
+            cites[position].push(child);
         }
         db.check_distinct_terms(dv_theorem, cited, &instance_of(&map), &mut needed)
             .map_err(|e| Failure::from_tactics_error(&e))?;
     }
+    if let Some(step) = circular_step(&cites) {
+        return Err(invalid(format!("step {} depends on itself", steps[step].label)));
+    }
     Ok(needed)
+}
+
+/// A step which depends on itself, if any, given the steps each one cites. The steps may come
+/// in any order, so whatever can't be settled from the steps citing nothing is circular, or
+/// cites something circular.
+fn circular_step(cites: &[Vec<usize>]) -> Option<usize> {
+    let mut pending: Vec<usize> = cites.iter().map(Vec::len).collect();
+    let mut cited_by: Vec<Vec<usize>> = vec![Vec::new(); cites.len()];
+    for (step, cited) in cites.iter().enumerate() {
+        for &child in cited {
+            cited_by[child].push(step);
+        }
+    }
+    let mut settled: Vec<usize> = (0..cites.len()).filter(|&s| pending[s] == 0).collect();
+    while let Some(step) = settled.pop() {
+        for &parent in &cited_by[step] {
+            pending[parent] -= 1;
+            if pending[parent] == 0 {
+                settled.push(parent);
+            }
+        }
+    }
+    // From a step left over, following the steps left over ends up in a cycle.
+    let mut step = pending.iter().position(|&p| p > 0)?;
+    for _ in 0..cites.len() {
+        step = *cites[step].iter().find(|&&child| pending[child] > 0)?;
+    }
+    Some(step)
 }

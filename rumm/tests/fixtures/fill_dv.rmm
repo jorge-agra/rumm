@@ -1,0 +1,4 @@
+load "fill_dv.mm"
+proof ~one { apply ~dum { apply ~gen ! } }
+proof ~two { apply ~dum2 { apply ~gen ! } { apply ~gen ! } }
+proof ~none { apply ~dum { apply ~gen ! } }

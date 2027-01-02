@@ -1,4 +1,4 @@
-//! Work variables (epic 0601): search tactics which drop what a failed branch bound, `$d` over
+//! Work variables: search tactics which drop what a failed branch bound, `$d` over
 //! work variables, leftover work variables as a result, pattern variables per activation.
 //! Stepwise requests over the small fixtures of `tests/fixtures`.
 
@@ -94,7 +94,7 @@ fn a_distinct_variable_pair_is_checked_when_its_work_variable_is_bound() {
     assert!(cited.contains(&&json!("ax-5alt")) && !cited.contains(&&json!("ax-5")), "{}", r);
 }
 
-/// Pattern variables (regression gates from 0601aa): a frame variable of a `match` pattern which
+/// Pattern variables (regression tests): a frame variable of a `match` pattern which
 /// nothing has bound is bound to the part of the goal it faces, and is in scope for the arm.
 #[test]
 fn a_match_pattern_binds_its_frame_variables() {
@@ -146,7 +146,7 @@ fn a_recursive_use_has_its_own_pattern_variables_at_each_depth() {
 }
 
 /// A run adds nothing to the database, and creates as many work variables as it needs with no
-/// reparse: twelve fresh wff work variables here, named after the state's `&W8` (0601f).
+/// reparse: twelve fresh wff work variables here, named after the state's `&W8`.
 #[test]
 fn work_variables_are_never_declared_in_the_database() {
     let mut session = Session::on("step.mm");
@@ -222,7 +222,7 @@ fn letters_and_sizes_on_setmm() {
     assert_eq!(session.engine.parses(), 1);
 }
 
-/// `subgoal` passes what its first tactic bound to its second (0601ab): `!` binds `&W1` to `ps`
+/// `subgoal` passes what its first tactic bound to its second: `!` binds `&W1` to `ps`
 /// proving the subgoal `( ph -> &W1 )`, so the second tactic's `( &W1 -> ch )` is `( ps -> ch )`,
 /// the third hypothesis, not the second (`( th -> ch )`, which an unbound `&W1` would match first).
 #[test]
@@ -240,7 +240,7 @@ fn a_subgoal_passes_its_bindings_to_the_rest_of_the_proof() {
     assert_eq!(r["proved"], json!(true), "{}", r);
 }
 
-/// The `apply` request takes `fill_setvars` and `adopt_dv` too (0601ad).
+/// The `apply` request takes `fill_setvars` and `adopt_dv` too.
 #[test]
 fn an_apply_request_may_fill_setvars_and_adopt_dv() {
     let mut session = Session::on("fill.mm");
@@ -289,7 +289,7 @@ fn chain(goal: &str, hypotheses: &[&str]) -> Value {
     json!({ "theorem": null, "dv": [], "steps": steps })
 }
 
-/// 0757: `early` proves `( ph -> &W1 )` by `id`, which leaves `( ph -> ch )` for `!`. `apply`
+/// `early` proves `( ph -> &W1 )` by `id`, which leaves `( ph -> ch )` for `!`. `apply`
 /// goes back to it for its next alternative, which binds `&W1` to `ps`.
 #[test]
 fn apply_goes_back_to_a_hypothesis_which_bound_a_work_variable_too_early() {
@@ -335,7 +335,7 @@ fn a_failure_no_alternative_avoids_is_reported_as_the_first_one() {
     assert_eq!(r["state"], state);
 }
 
-/// The table of 0757 on set.mm with `set.rmm`'s `deduction`, gated on `RUMM_SETMM`.
+/// The same on set.mm with `set.rmm`'s `deduction`, gated on `RUMM_SETMM`.
 #[test]
 fn deduction_does_not_commit_to_an_unusable_binding_on_setmm() {
     let Ok(setmm) = std::env::var("RUMM_SETMM") else {
@@ -358,7 +358,7 @@ fn deduction_does_not_commit_to_an_unusable_binding_on_setmm() {
     assert_eq!(ok(&r)["proved"], json!(true), "{}", r);
 }
 
-/// 0758: a `$d` failure on a variable whose value was inferred names the value, and how to give
+/// A `$d` failure on a variable whose value was inferred names the value, and how to give
 /// another; one between given values does not.
 #[test]
 fn a_distinct_variable_failure_tells_an_inferred_value_from_a_given_one() {
@@ -376,7 +376,7 @@ fn a_distinct_variable_failure_tells_an_inferred_value_from_a_given_one() {
     assert!(!given.contains("inferred"), "{}", given);
 }
 
-/// The case of 0758 on set.mm with `set.rmm`'s `equality`, gated on `RUMM_SETMM`.
+/// The same on set.mm with `set.rmm`'s `equality`, gated on `RUMM_SETMM`.
 #[test]
 fn an_inferred_value_which_violates_dv_is_named_on_setmm() {
     let Ok(setmm) = std::env::var("RUMM_SETMM") else {

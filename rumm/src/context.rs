@@ -182,7 +182,7 @@ impl<'a> Context {
         max_depth: usize,
         trace: Option<TraceSink>,
     ) -> Self {
-        let conversions = Rc::new(Conversions::new(&db.database()));
+        let conversions = db.conversions();
         Context {
             goal,
             subst: Subst::starting_at(FRESH_BASE),

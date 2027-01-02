@@ -87,7 +87,9 @@ impl Script {
     /// Proves each proof of the script, printing the trace (only the `Proof for` header of each
     /// proof with `quiet`), then `Success` and the proof as an `.mmp` worksheet or `Failure: ...`,
     /// on stdout (the batch command line). The output is buffered, and flushed after each proof.
-    pub fn execute(&mut self) -> Result {
+    /// Gives the number of proofs which failed.
+    pub fn execute(&mut self) -> Result<usize> {
+        let mut failures = 0;
         let out = Rc::new(RefCell::new(BufWriter::with_capacity(1 << 16, io::stdout())));
         let sink = out.clone();
         let trace: Option<TraceSink> = if self.quiet {
@@ -108,11 +110,14 @@ impl Script {
                     writeln!(out, "Success")?;
                     write!(out, "{}", mmp)?;
                 }
-                Err(failure) => writeln!(out, "Failure: {}", failure.message)?,
+                Err(failure) => {
+                    failures += 1;
+                    writeln!(out, "Failure: {}", failure.message)?
+                }
             }
             out.flush()?;
         }
-        Ok(())
+        Ok(failures)
     }
 
     /// The `tactics` expression of the first proof the script gives for `theorem`.

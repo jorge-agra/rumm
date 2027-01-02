@@ -79,13 +79,7 @@ fn parse_prove(request: &Map<String, Value>) -> std::result::Result<ProveRequest
     };
     let theorem = text_field(request, "theorem")?
         .ok_or_else(|| Failure::new("missing-field", "missing field \"theorem\" (a label)"))?;
-    let max_depth = match request.get("max_depth") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_u64().ok_or_else(|| {
-            Failure::new("invalid-request", "field \"max_depth\" must be a non-negative integer")
-        })? as usize),
-    };
-    Ok(ProveRequest { library, theorem, tactic: text_field(request, "tactic")?, max_depth, options: run_options(request)? })
+    Ok(ProveRequest { library, theorem, tactic: text_field(request, "tactic")?, max_depth: max_depth(request)?, options: run_options(request)? })
 }
 
 fn max_depth(request: &Map<String, Value>) -> std::result::Result<Option<usize>, Failure> {

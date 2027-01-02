@@ -1,4 +1,4 @@
-// copied from mm-tactics/solver3.rmm (GinoGiotto/mm-tactics); load points at solver3.mm (set.mm cut after re2luk3) instead of file3.mm
+// copied from mm-tactics/solver3.rmm (GinoGiotto/mm-tactics); load points at solver3.mm (what this script needs of set.mm) instead of file3.mm
 // Author: Jorge Agra
 //
 // A port of Mario Carneiro's MM1 `tauto` tactic

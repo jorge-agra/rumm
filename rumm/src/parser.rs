@@ -158,8 +158,11 @@ pub struct Parser<'a> {
     pub file_library: bool,
     child: bool,
     visited: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>>>,
-    /// While a tactics definition is read: the labels it cites which the database lacks.
-    /// `None` elsewhere, where such a label is an error.
+    /// Whether a tactics definition citing a label the database lacks is skipped, as in a library
+    /// shared by several databases, or an error, as in the script `rumm` runs.
+    skip_missing_labels: bool,
+    /// While a tactics definition which may be skipped is read: the labels it cites which the
+    /// database lacks. `None` elsewhere, where such a label is an error.
     missing_labels: Option<Vec<String>>,
     /// What the parser noticed without failing, e.g. a skipped `load`.
     pub warnings: Vec<String>,
@@ -183,6 +186,7 @@ impl<'a> Parser<'a> {
             file_library: true,
             child: false,
             visited: Default::default(),
+            skip_missing_labels: false,
             missing_labels: None,
             warnings: Vec::new(),
             highest,
@@ -205,6 +209,7 @@ impl<'a> Parser<'a> {
             file_library: false,
             child: false,
             visited: Default::default(),
+            skip_missing_labels: true,
             missing_labels: None,
             warnings: Vec::new(),
             highest,
@@ -244,7 +249,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The label a `~name` of the script stands for. One the database lacks is an error, except
-    /// in a tactics definition: it is noted there, and any label stands for it until the whole
+    /// in a tactics definition of a library: it is noted there, and any label stands for it until the whole
     /// definition is read and dropped (see `parse_tactics_definition`).
     pub fn get_theorem_label(&mut self, name: String) -> Result<Label> {
         if let Some(label) = self.db.get_theorem_label(name[1..].to_string()) {
@@ -259,10 +264,10 @@ impl<'a> Parser<'a> {
         Err(Error::UnknownLabel { location: self.location(), label: name })
     }
 
-    /// Reads a tactics definition (after its keyword). One which cites a label the database
-    /// lacks is skipped with a warning (`None`): the other definitions of a library stay usable.
+    /// Reads a tactics definition (after its keyword). In a library, one which cites a label the
+    /// database lacks is skipped with a warning (`None`): the other definitions stay usable.
     fn parse_tactics_definition(&mut self) -> Result<Option<TacticsDefinition>> {
-        self.missing_labels = Some(Vec::new());
+        self.missing_labels = self.skip_missing_labels.then(Vec::new);
         let definition = TacticsDefinition::parse(self);
         let missing = self.missing_labels.take().unwrap_or_default();
         let definition = definition?;
@@ -613,7 +618,7 @@ impl<'a> Parser<'a> {
                 Some(Token::ProofKeyword) => {
                     if self.child {
                         self.warnings.push(format!("{}:{}: proof ignored: included files contribute only tactics", self.filename, self.location().line_number));
-                        self.skip_child_proof();
+                        self.skip_child_proof()?;
                     } else {
                         proof_definitions.push(ProofDefinition::parse(self)?);
                     }
@@ -631,19 +636,34 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Skip tokens without resolving labels or parsing formulas. Braces may span lines.
-    fn skip_child_proof(&mut self) {
+    /// Skips a proof of an included file without resolving its labels or symbols. Braces may span
+    /// lines; formulas are read with their own lexer, as one may hold any token (`"`, `{`, `//`).
+    /// A proof the end of the file cuts short is an error: it would hide the tactics after it.
+    fn skip_child_proof(&mut self) -> Result {
         let mut depth = 0usize;
         while let Some(token) = self.peek_token() {
             if depth == 0 && matches!(token, Token::LoadKeyword | Token::IncludeKeyword | Token::TacticsKeyword | Token::ProofKeyword | Token::ImportKeyword) {
-                break;
+                return Ok(());
             }
             match self.next_token() {
                 Some(Token::CurlyBracketOpen) => depth += 1,
                 Some(Token::CurlyBracketClose) => depth = depth.saturating_sub(1),
+                Some(Token::FormulaStart) => self.skip_formula()?,
                 _ => {}
             }
         }
+        if depth > 0 {
+            return Err(self.unexpected_end_of_file("'}'"));
+        }
+        Ok(())
+    }
+
+    /// Skips a formula, after its opening `$`, to its closing one.
+    fn skip_formula(&mut self) -> Result {
+        let mut mmlex = self.lexer.to_owned().morph::<MMToken>();
+        let closed = mmlex.any(|token| token == MMToken::End);
+        self.lexer = mmlex.morph();
+        if closed { Ok(()) } else { Err(self.unexpected_end_of_file("'$'")) }
     }
 
     pub fn parse_script(&mut self) -> Result<Script> {

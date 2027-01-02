@@ -1,5 +1,5 @@
 //! Tactic tags and `usetag`, the definitions skipped for a missing label, and the closure library
-//! `closure-setmm.rmm` (0777). None needs set.mm, except the tests which say so: they run only
+//! `closure-setmm.rmm`. None needs set.mm, except the tests which say so: they run only
 //! when `RUMM_SETMM` holds the path to a set.mm.
 
 use rumm::serve::handle_line;
@@ -155,7 +155,7 @@ fn a_definition_citing_a_missing_label_is_skipped_with_a_warning() {
     for tactic in ["{ usetag t }", "{ use good }"] {
         let r = apply(&mut engine, library, "( ph -> ph )", &[], tactic);
         proved(&r);
-        assert_eq!(r["warnings"], json!(["tactics bad skipped: the database has no ~nosuch, ~other, ~wnone"]));
+        assert_eq!(r["warnings"], json!(["<library_text>: tactics bad skipped: the database has no ~nosuch, ~other, ~wnone"]));
     }
     assert_eq!(kind(&apply(&mut engine, library, "( ph -> ph )", &[], "{ use bad }")), "unknown-tactics");
     // A missing label in the request's tactic is an error, and so is any other fault of a library.
@@ -167,17 +167,18 @@ fn a_definition_citing_a_missing_label_is_skipped_with_a_warning() {
 
 /// On the command line the warning goes to stderr, and the proofs run.
 #[test]
-fn a_script_with_a_skipped_definition_still_runs() {
+fn a_script_including_a_skipped_definition_still_runs() {
     let dir = std::env::temp_dir().join(format!("rumm-tags-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("skip.rmm");
     let db = fixtures().join("step.mm");
-    std::fs::write(&script, format!("load \"{}\"\ntactics bad () {{ apply ~nosuch }}\ntactics good () tags [t] {{ apply ~a1i ! }}\nproof ~a1i {{ usetag t }}\n", db.display())).unwrap();
+    std::fs::write(dir.join("library.rmm"), "tactics bad () { apply ~nosuch }\ntactics good () tags [t] { apply ~a1i ! }\n").unwrap();
+    std::fs::write(&script, format!("load \"{}\"\ninclude \"library.rmm\"\nproof ~a1i {{ usetag t }}\n", db.display())).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rumm")).args(["--quiet", "--cite-later"]).arg(&script).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let (out, err) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success() && out.contains("Success"), "{}{}", out, err);
-    assert!(err.contains("warning: tactics bad skipped: the database has no ~nosuch"), "{}", err);
+    assert!(err.contains("library.rmm: tactics bad skipped: the database has no ~nosuch"), "{}", err);
 }
 
 // ── The closure library ─────────────────────────────────────────────────────
@@ -202,7 +203,7 @@ fn the_closure_library_loads_on_a_database_which_lacks_its_labels() {
     let r = apply(&mut engine, &closure_library(), "( ph -> ph )", &[], "{ usetag closure }");
     proved(&r);
     assert_eq!(cited(&r), "id");
-    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w == "tactics closure_fact_0re skipped: the database has no ~0re"), "{}", r);
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w == "<library_text>: tactics closure_fact_0re skipped: the database has no ~0re"), "{}", r);
 }
 
 /// Gated on `RUMM_SETMM`.
@@ -247,7 +248,7 @@ fn a_missing_constant_costs_only_itself_on_setmm() {
     let mut engine = loaded.unwrap();
     let r = apply(&mut engine, &closure_library(), "( ph -> ( 4 + ( A x. 6 ) ) e. CC )", &["( ph -> A e. CC )"], "{ usetag closure }");
     proved(&r);
-    let skipped = ["tactics closure_fact_5re skipped: the database has no ~5re", "tactics closure_fact_5cn skipped: the database has no ~5cn"];
+    let skipped = ["<library_text>: tactics closure_fact_5re skipped: the database has no ~5re", "<library_text>: tactics closure_fact_5cn skipped: the database has no ~5cn"];
     assert_eq!(r["warnings"], json!(skipped), "{}", r);
     assert_eq!(kind(&apply(&mut engine, &closure_library(), "( ph -> 5 e. CC )", &[], "{ usetag closure }")), "no-match-found");
 }

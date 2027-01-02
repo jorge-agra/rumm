@@ -1,11 +1,8 @@
 // Type-closure tactics for set.mm: `{ usetag closure }` proves that a term is a complex or a real
 // number.
 //
-// This file started as a copy of MMX's closure library, and is independent of it: nothing
-// generates it, and changes to either file are carried over by hand, if at all.
-//
-// Use it as the library of a `rumm serve` request, or copy it into a script after its `load`. A
-// script or library can add coverage by defining more `tags [closure]` tactics: the operands below
+// Use it as the library of a `rumm serve` request, or `include "closure-setmm.rmm"` in a script
+// after its `load` (the path is relative to the script). A script or library can add coverage by defining more `tags [closure]` tactics: the operands below
 // are proved by `usetag closure` too, so an added tactics is reached inside the terms this file
 // handles, and the other way round.
 //

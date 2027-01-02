@@ -26,6 +26,7 @@ use metamath_rs::scopeck::{FrameRef, Hyp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::ops::Deref;
+use std::rc::Rc;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -46,7 +47,7 @@ pub fn scan_metavariables(text: &str) -> BTreeMap<char, usize> {
 }
 
 /// A symbol which only work variables may use: two or more characters starting with `&`
-/// (decision 4 of epic 0601; the bare `&`, a constant of set.mm, is allowed).
+/// (the bare `&`, a constant of set.mm, is allowed).
 pub fn is_reserved_symbol(symbol: &str) -> bool {
     symbol.len() >= 2 && symbol.starts_with('&')
 }
@@ -57,6 +58,9 @@ pub struct Db {
     /// The letter table of the work variables (see `Letters`), derived when the database is
     /// loaded unless a caller gives its own (`with_letters`).
     letters: Arc<RefCell<Letters>>,
+    /// The syntax conversions, collected when the database is loaded: it takes a pass over all of
+    /// it, which each proof would otherwise pay for.
+    conversions: Arc<RefCell<Rc<Conversions>>>,
     /// How many times the database was parsed.
     parses: Arc<RefCell<usize>>,
     /// Whether loading prints its progress on stdout (the batch command line does).
@@ -73,6 +77,7 @@ impl Default for Db {
         Db {
             intern: Arc::new(RefCell::new(Database::new(options))),
             letters: Arc::new(RefCell::new(Letters::default())),
+            conversions: Arc::new(RefCell::new(Rc::new(Conversions::default()))),
             parses: Arc::new(RefCell::new(0)),
             verbose: true,
         }
@@ -111,6 +116,7 @@ impl Db {
         self.progress(format!("{}\n", "ok".green()));
         self.run_passes(filename)?;
         *self.letters.borrow_mut() = Letters::derive(&self.intern.borrow());
+        *self.conversions.borrow_mut() = Rc::new(Conversions::new(&self.intern.borrow()));
         Ok(())
     }
 
@@ -160,6 +166,11 @@ impl Db {
     /// How many times the database was parsed (once, when loaded).
     pub fn parses(&self) -> usize {
         *self.parses.borrow()
+    }
+
+    /// The syntax conversions of the database.
+    pub(crate) fn conversions(&self) -> Rc<Conversions> {
+        self.conversions.borrow().clone()
     }
 
     /// The letter table of the work variables.

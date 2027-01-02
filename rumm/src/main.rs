@@ -29,9 +29,9 @@ fn max_depth(value: Option<&str>) -> usize {
     }
 }
 
-/// Runs the command; the result says whether to print `Done.` (not in `serve`, whose stdout is
-/// the protocol stream).
-fn run() -> Result<bool> {
+/// Runs the command. Gives the number of proofs of the script which failed, or `None` for
+/// `serve`, whose stdout is the protocol stream.
+fn run() -> Result<Option<usize>> {
     let default_depth = DEFAULT_MAX_DEPTH.to_string();
     let app = App::new("rumm")
         .version(crate_version!())
@@ -69,7 +69,7 @@ fn run() -> Result<bool> {
         };
         let stdin = io::stdin();
         rumm::serve::serve(&mut engine, BufReader::new(stdin.lock()), io::stdout(), trace).map_err(Error::IoError)?;
-        return Ok(false);
+        return Ok(None);
     }
     let path = matches.value_of("RMM_FILE").unwrap_or("../set.rmm");
     let max_depth = max_depth(matches.value_of("MAX_DEPTH"));
@@ -83,18 +83,17 @@ fn run() -> Result<bool> {
     script.quiet = matches.is_present("QUIET");
     script.fill_setvars = matches.is_present("FILL_SETVARS");
     script.adopt_dv = matches.is_present("ADOPT_DV");
-    script.execute()?;
-    Ok(true)
+    script.execute().map(Some)
 }
 
+/// Whether the command succeeded: a script does when all its proofs do.
 fn run_and_report() -> bool {
     let arena: Arena<String> = Arena::new();
     match run() {
-        Ok(done) => {
-            if done {
-                println!("Done.");
-            }
-            true
+        Ok(None) => true,
+        Ok(Some(failures)) => {
+            println!("Done.");
+            failures == 0
         }
         Err(error) => {
             eprintln!("{}", DisplayList::from(error.to_snippet(&arena)));
